@@ -25,6 +25,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { ComposerStatusBar } from "./ComposerStatusBar";
 import { QueueStrip } from "./QueueStrip";
+import { RunModePicker } from "./RunModePicker";
 import { formatBytes, ingestFiles, isImage, type Attachment } from "./attachments";
 import { acceptMention, findMention, mentionSegments, type Mention } from "./mention";
 import { useMirrorScroll } from "./mirrorScroll";
@@ -45,8 +46,8 @@ const MAX_ROWS = 12;
  * The composer, shared by the thread view and the empty state.
  *
  * Inside the box: 「+」 (pick files to attach — pasting and dropping them works
- * too), the 模式 chip (only when the mode is not the default Agent), 模型, and
- * 发送 / 停止. 推理强度, 上下文 and Fast are rows of the 模型 menu rather than chips
+ * too), the 模式 chip (only when the mode is not the default Agent), 运行模式
+ * (global, 询问 / 自动改文件 / 全自动), 模型, and 发送 / 停止. 推理强度, 上下文 and Fast are rows of the 模型 menu rather than chips
  * of their own — one control for「跑什么、怎么跑」. 模式 itself is switched from the `/` menu or with ⇧Tab,
  * the way Cursor does it; `/` is also where the caller's own commands show up. Under the box, `ComposerStatusBar` carries
  * the task's ground — 分支, 运行位置, 审查 pill, and the context ring — because
@@ -67,6 +68,7 @@ export function Composer({
   engineLocked,
   model,
   runMode,
+  onPickRunMode,
   modelPicks,
   onRememberPick,
   adoptRemembered = false,
@@ -113,8 +115,10 @@ export function Composer({
   /** A task with history cannot cross engines; the picker greys the others out. */
   engineLocked?: boolean;
   model: string | undefined;
-  /** The global 运行模式, so an engine that cannot ask can say so. */
+  /** The global 运行模式: the chip shows it, and an engine that cannot ask says so instead. */
   runMode?: PermissionMode | undefined;
+  /** Writes the global setting; every task reads it at its next turn. */
+  onPickRunMode?: (mode: PermissionMode) => void;
   /** 记住上次选择: `Settings.modelPicks`, and how the picker keeps a new choice. */
   modelPicks?: Readonly<Record<string, ModelPick>> | undefined;
   onRememberPick?: (modelKey: string, pick: ModelPickPatch) => void;
@@ -604,6 +608,11 @@ export function Composer({
                 <X className="size-xs" />
               </button>
             </span>
+          )}
+          {/* 运行模式, global: hidden for an engine that cannot ask, which the
+              notice above the box covers instead of a chip that would do nothing. */}
+          {runMode != null && onPickRunMode != null && descriptor?.capabilities.approvals !== false && (
+            <RunModePicker mode={runMode} onPick={onPickRunMode} changesApplyNextTurn={live} />
           )}
           <ModelPicker
             engines={engines}

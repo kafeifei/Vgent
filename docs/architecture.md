@@ -175,6 +175,7 @@ Cursor 3 Agents Window 式具体指：
 ### 交互
 
 - 审批：就地出现在工具卡片上（允许 / 拒绝 / 本任务内一直允许），右栏队列同步；`useChat` 的 `addToolApprovalResponse` + `sendAutomaticallyWhen`。
+- 运行模式：composer 里模型选择器左边的 chip（`features/composer/RunModePicker.tsx`），`PUT /api/settings { runMode }` 写全局设置，快照推回来 chip 跟着变；不支持审批的引擎（Codex）不显示 chip，只显示「不支持审批，这个任务会全自动运行」那行。回合开始时才读运行模式，所以运行中切的下一回合生效。
 - 提问（`askUserQuestions`）：就地表单，支持选项和自由输入。
 - 运行中可插话（steering）、可停止、可切权限模式。
 - 键盘优先：`⌘K` 命令面板（切任务、切引擎、切模型、/compact、新任务），`⌘N` 新任务，`⌘J` 收起右栏。

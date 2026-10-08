@@ -388,6 +388,7 @@ function ThreadChatView({
             engineLocked={live || thread.messageCount > 0}
             model={thread.model}
             runMode={runMode}
+            onPickRunMode={(mode) => void client.putSettings({ runMode: mode }).catch((failure: Error) => actions.toast(failure.message))}
             modelPicks={modelPicks}
             onRememberPick={actions.rememberModelPick}
             onPickModel={(engine, model, options) => actions.setModel(thread.id, engine, model, options)}

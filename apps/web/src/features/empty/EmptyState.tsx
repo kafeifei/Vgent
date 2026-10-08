@@ -45,8 +45,8 @@ export function WorkspaceItems({ workspace, onPick }: { workspace: WorkspaceMode
 
 /**
  * 「配置 + 输入」, not 「欢迎语 + 建议」. One row above the composer — 项目, its
- * branch, 运行位置 — and 模型 and 思考等级 inside it; nothing under it. 运行模式
- * is a global setting now, so there is no permission control here at all.
+ * branch, 运行位置 — and 运行模式, 模型 and 思考等级 inside it; nothing under it.
+ * 运行模式 is global: the chip writes the setting, not something of this task.
  */
 export function EmptyState({
   projects,
@@ -236,6 +236,7 @@ export function EmptyState({
           engine={engine}
           model={model ?? undefined}
           runMode={settings?.runMode}
+          onPickRunMode={(mode) => void client.putSettings({ runMode: mode }).catch((failure: Error) => toast(failure.message))}
           modelPicks={settings?.modelPicks}
           onRememberPick={onRememberPick}
           adoptRemembered

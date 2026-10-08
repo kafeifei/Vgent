@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, cp, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { codexAssetName, codexAssetUrl, codexReleaseTag, lookupPublishedCodex } from "./codex-release.mjs";
 
 export async function createRuntimeArchive({ desktopRoot, repoRoot, bundledNode, serverDir, webDir, gitSha, target }) {
   const config = JSON.parse(await readFile(join(desktopRoot, "src-tauri/tauri.conf.json"), "utf8"));
@@ -52,19 +53,40 @@ export async function createRuntimeArchive({ desktopRoot, repoRoot, bundledNode,
   const runtime = JSON.parse(await readFile(runtimePath, "utf8"));
   await writeFile(runtimePath, JSON.stringify({ ...runtime, version: config.version, pnpmVersion }, null, 2) + "\n");
   await sign(tree);
-  // Native Codex is large and is not needed to open the workbench. Publish it
-  // separately, keeping all vendor resources together for code-mode / voice.
+  // Native Codex is large and is not needed to open the workbench. It is
+  // published separately, once per Codex version: the vendor tree only changes
+  // with the pinned dependency, while a debug build happens many times a day
+  // and is installed without a release of its own. A build whose version is
+  // already published points at that asset (`gitSha` still names this build);
+  // one whose version is not packs the tree itself, and `desktop:publish-codex`
+  // uploads it before the app is installed.
   const codexPackage = join(tree, "server/node_modules", process.arch === "arm64" ? "@openai/codex-darwin-arm64" : "@openai/codex-darwin-x64");
-  const codexName = `Vgent-codex-${target}-${gitSha}.tar.gz`;
+  const codexVersion = JSON.parse(await readFile(join(tree, "server/node_modules/@openai/codex/package.json"), "utf8")).version;
+  const codexName = codexAssetName(target, codexVersion);
   const codexArchive = join(output, codexName);
-  run("/usr/bin/tar", ["-czf", codexArchive, "-C", codexPackage, "vendor"]);
-  const codexBytes = await readFile(codexArchive);
-  const codexManifest = {
-    schema: 1, gitSha, target, version: JSON.parse(await readFile(join(tree, "server/node_modules/@openai/codex/package.json"), "utf8")).version,
-    sha256: createHash("sha256").update(codexBytes).digest("hex"), size: codexBytes.length,
-    url: `https://github.com/kafeifei/Vgent/releases/download/runtime-${gitSha}/${codexName}`,
-  };
+  const published = await lookupPublishedCodex({ target, version: codexVersion });
+  let codexManifest;
+  if (published != null) {
+    await rm(codexArchive, { force: true });
+    codexManifest = { schema: 2, gitSha, target, version: codexVersion, sha256: published.sha256, size: published.size, url: published.url };
+    console.log(`可选 Codex 资产：复用已发布的 ${codexReleaseTag(codexVersion)} / ${codexName}。`);
+  } else {
+    run("/usr/bin/tar", ["-czf", codexArchive, "-C", codexPackage, "vendor"]);
+    const codexBytes = await readFile(codexArchive);
+    codexManifest = {
+      schema: 2, gitSha, target, version: codexVersion,
+      sha256: createHash("sha256").update(codexBytes).digest("hex"), size: codexBytes.length,
+      url: codexAssetUrl(target, codexVersion),
+    };
+    console.log(`可选 Codex 资产：${codexReleaseTag(codexVersion)} 还没有 ${codexName}，已本地打包，安装前请运行 pnpm desktop:publish-codex。`);
+  }
   await writeFile(join(tree, "server/codex-runtime.json"), JSON.stringify(codexManifest, null, 2) + "\n");
+  // What `desktop:publish-codex` reads: the asset the manifest promises, and
+  // whether GitHub already has it.
+  await writeFile(join(output, "codex-publish.json"), JSON.stringify({
+    tag: codexReleaseTag(codexVersion), name: codexName, archive: published == null ? codexArchive : null,
+    target, version: codexVersion, sha256: codexManifest.sha256, size: codexManifest.size, url: codexManifest.url, published: published != null,
+  }, null, 2) + "\n");
   await rm(codexPackage, { recursive: true, force: true });
   const name = `Vgent-runtime-${target}-${gitSha}.tar.gz`;
   const archive = join(output, name);
@@ -78,5 +100,5 @@ export async function createRuntimeArchive({ desktopRoot, repoRoot, bundledNode,
   };
   await writeFile(join(desktopRoot, "src-tauri/resources/bootstrap.json"), JSON.stringify(manifest, null, 2) + "\n");
   await writeFile(join(output, "bootstrap.json"), JSON.stringify(manifest, null, 2) + "\n");
-  console.log(`内置工作台：${archive}；可选 Codex 资产请发布至 runtime-${gitSha}。`);
+  console.log(`内置工作台：${archive}。`);
 }

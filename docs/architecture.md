@@ -12,7 +12,7 @@ Vgent 是一个 **Web 优先**的本地 coding agent 工作台，底下可换引
 
 ### 内置工作台与可选引擎安装（2026-10-08）
 
-App 包含 Rust/Tauri 可执行文件、初始化页、签名保护下的 `bootstrap.json` 和完整的 `workbench.tar.gz`（Node、服务端、Web、pnpm）。工作台必须随安装包交付，首次打开不下载工作台。构建脚本产出两个固定提交的 companion archive：Node + standalone server + Web 工作台，以及独立的 Codex vendor tree；全部 Mach-O 在归档前以同一 Developer ID 签名。可选 Codex 资产发布在 `runtime-<gitSha>` Release，清单固定 HTTPS URL、架构、SHA-256 和大小，不使用 latest 指针。
+App 包含 Rust/Tauri 可执行文件、初始化页、签名保护下的 `bootstrap.json` 和完整的 `workbench.tar.gz`（Node、服务端、Web、pnpm）。工作台必须随安装包交付，首次打开不下载工作台。构建脚本产出两个固定提交的 companion archive：Node + standalone server + Web 工作台，以及独立的 Codex vendor tree；全部 Mach-O 在归档前以同一 Developer ID 签名。可选 Codex 资产按 Codex 版本发布在 `codex-runtime-<版本>` Release（2026-10-08 前按应用提交发在 `runtime-<gitSha>`，debug 包本地安装不发 Release，清单指向的 tag 不存在，首次用 Codex 就 404）：打包脚本先查该 Release 有没有本架构的资产和 `SHA256SUMS.txt`，有就把已发布的大小和 SHA-256 写进清单并跳过本地打包，没有才打包并由 `pnpm desktop:publish-codex` 上传（已发布的资产不会被不同字节覆盖，只能重新打包复用）。清单（schema 2）固定 HTTPS URL、架构、Codex 版本、SHA-256 和大小，`gitSha` 只记录写清单的那次构建，不使用 latest 指针。
 
 Rust 在后台线程安装工作台环境到 `<dataDir>/desktop-runtime/<target>-<sha256>`，不阻塞窗口；直接读取 App 内的压缩工作台，使用系统 shasum / tar 校验和解压，全程不联网；校验和解压期间退出会终止并回收子进程。大小、摘要和 Node 签名通过后才原子发布目录，完成标记与启动文件同时存在才算缓存命中。安装命令仅授权本地初始化页面；HTTP 工作台沿用原有 capability，不获得安装 IPC。
 

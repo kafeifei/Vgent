@@ -8,15 +8,23 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-interface Manifest { version?: string; schema: number; gitSha: string; target: string; sha256: string; size: number; url: string }
+interface Manifest { version: string; schema: number; gitSha: string; target: string; sha256: string; size: number; url: string }
 export interface NativeCodexStatus { version?: string; available: boolean; phase: "missing" | "downloading" | "installing" | "ready" | "error"; downloaded: number; total: number; error?: string }
 const states = new Map<string, NativeCodexStatus>();
 const pending = new Map<string, Promise<string>>();
 const exec = promisify(execFile);
 
+/**
+ * The asset is published once per Codex version (`codex-runtime-<version>`),
+ * not per app commit: its bytes are the pinned vendor tree, and a debug build
+ * installed without a release of its own would otherwise point at a tag nobody
+ * published — the 「Codex 下载失败：HTTP 404」 of builds 226–227. `gitSha` only
+ * names the build that wrote the manifest.
+ */
 export function validateCodexManifest(manifest: Manifest): void {
   const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`;
-  if (process.platform !== "darwin" || manifest.schema !== 1 || manifest.target !== target || !/^[a-f0-9]{40}$/.test(manifest.gitSha) || !/^[a-f0-9]{64}$/.test(manifest.sha256) || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.url !== `https://github.com/kafeifei/Vgent/releases/download/runtime-${manifest.gitSha}/Vgent-codex-${target}-${manifest.gitSha}.tar.gz`) {
+  const version = typeof manifest.version === "string" && /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(manifest.version) ? manifest.version : undefined;
+  if (process.platform !== "darwin" || manifest.schema !== 2 || manifest.target !== target || version == null || !/^[a-f0-9]{40}$/.test(manifest.gitSha) || !/^[a-f0-9]{64}$/.test(manifest.sha256) || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.url !== `https://github.com/kafeifei/Vgent/releases/download/codex-runtime-${version}/Vgent-codex-${target}-${version}.tar.gz`) {
     throw new Error("Codex 运行环境清单无效。");
   }
 }
@@ -29,7 +37,7 @@ export async function ensureNativeCodex(dataDir: string, report: (message: strin
   const key = join(dataDir, "native-codex", manifest.sha256);
   const previous = pending.get(key);
   if (previous != null) return previous;
-  const state: NativeCodexStatus = { ...(manifest.version != null ? { version: manifest.version } : {}), available: true, phase: "downloading", downloaded: 0, total: manifest.size };
+  const state: NativeCodexStatus = { version: manifest.version, available: true, phase: "downloading", downloaded: 0, total: manifest.size };
   states.set(key, state);
   const installation = installCodexArchive(manifest, key, report, fetch, (phase, downloaded) => {
     state.phase = phase; state.downloaded = downloaded;
@@ -61,7 +69,7 @@ export async function nativeCodexStatus(dataDir: string): Promise<NativeCodexSta
   const command = join(key, "vendor", manifest.target, "bin/codex");
   const marker = await readFile(join(key, "installed.sha256"), "utf8").catch(() => "");
   const exists = await access(command).then(() => true, () => false);
-  return { ...(manifest.version != null ? { version: manifest.version } : {}), available: true, phase: marker === manifest.sha256 && exists ? "ready" : "missing", downloaded: 0, total: manifest.size };
+  return { version: manifest.version, available: true, phase: marker === manifest.sha256 && exists ? "ready" : "missing", downloaded: 0, total: manifest.size };
 }
 
 export async function installCodexArchive(manifest: Manifest, directory: string, report: (message: string) => void, fetchArchive: typeof fetch = fetch, progress: (phase: "downloading" | "installing", bytes: number) => void = () => {}): Promise<string> {

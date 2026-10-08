@@ -42,5 +42,5 @@ node apps/cli/dist/index.js --engine claude-code --repo <path> --permission allo
 
 1. 在任务 worktree 里提交，`pnpm build && pnpm test` 通过后把 main 快进到这个提交。主检出（`git worktree list` 第一行）里有用户和其他会话的改动：不在那里暂存、stash、提交或丢弃任何东西；快进被挡住就停下，说明卡在哪。
 2. 在等于 main 的 worktree 里 `pnpm desktop:bump`，只提交 `apps/desktop/build-number` 和 `apps/desktop/src-tauri/tauri.conf.json`（`build: deliver … in debug <n>`），再快进一次 main。
-3. `pnpm install --frozen-lockfile && pnpm desktop:build && pnpm desktop:install`。安装脚本核对产物就是 main 上的这个提交和 build 号，替换 `/Applications/Vgent.app`，把没有进程在用的旧包移进废纸篓。把 `CARGO_TARGET_DIR` 指向主检出的 `apps/desktop/src-tauri/target` 可以复用 Rust 编译缓存。
+3. `pnpm install --frozen-lockfile && pnpm desktop:build && pnpm desktop:publish-codex && pnpm desktop:install`。打包时查 GitHub 上有没有这个 Codex 版本的资产（`codex-runtime-<版本>` Release），有就直接复用；没有才本地打包，`desktop:publish-codex` 把它传上去（已发布则什么都不做）——漏了这一步，装好的包首次用 Codex 就是「下载失败：HTTP 404」。安装脚本核对产物就是 main 上的这个提交和 build 号，替换 `/Applications/Vgent.app`，把没有进程在用的旧包移进废纸篓。把 `CARGO_TARGET_DIR` 指向主检出的 `apps/desktop/src-tauri/target` 可以复用 Rust 编译缓存。
 4. 不启动、退出或重启 Vgent。汇报 main 的提交和 build 号；安装脚本提示 Vgent 正在运行时，告诉用户要自己 ⌘Q 重开才生效。

@@ -6,15 +6,20 @@ import { describe, expect, it, vi } from "vitest";
 import { installCodexArchive, validateCodexManifest } from "./native-codex-runtime.js";
 
 const fixture = (bytes: Buffer) => {
-  const gitSha = "a".repeat(40), target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`;
-  return { schema: 1, gitSha, target, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), url: `https://github.com/kafeifei/Vgent/releases/download/runtime-${gitSha}/Vgent-codex-${target}-${gitSha}.tar.gz` };
+  const gitSha = "a".repeat(40), target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`, version = "0.156.1";
+  return { schema: 2, gitSha, target, version, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), url: `https://github.com/kafeifei/Vgent/releases/download/codex-runtime-${version}/Vgent-codex-${target}-${version}.tar.gz` };
 };
 
 describe.skipIf(process.platform !== "darwin")("deferred native Codex", () => {
   it("rejects unexpected origins, targets and cache traversal", () => {
     const manifest = fixture(Buffer.from("fixture"));
     expect(() => validateCodexManifest(manifest)).not.toThrow();
-    for (const change of [{ url: "https://evil.test/archive" }, { target: "../../escape" }, { sha256: "../escape" }, { size: -1 }]) {
+    const gitSha = "b".repeat(40);
+    for (const change of [
+      { url: "https://evil.test/archive" }, { target: "../../escape" }, { sha256: "../escape" }, { size: -1 }, { version: "../escape" }, { schema: 1 },
+      // The pre-228 layout, one release per app commit: no build publishes those any more.
+      { gitSha, url: `https://github.com/kafeifei/Vgent/releases/download/runtime-${gitSha}/Vgent-codex-${manifest.target}-${gitSha}.tar.gz` },
+    ]) {
       expect(() => validateCodexManifest({ ...manifest, ...change })).toThrow();
     }
   });

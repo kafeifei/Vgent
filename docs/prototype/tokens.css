@@ -321,3 +321,18 @@
   --spacing-card-pad:  8px;
   --spacing-sidebar:   260px;
 }
+
+/* Touch devices keep readable inputs and reachable navigation in either density. */
+:root {
+  --spacing-touch: 44px;
+  --text-input: 16px;
+}
+@media (pointer: coarse) {
+  :root[data-density] {
+    --text-md: 16px;
+    --spacing-topbar: 48px;
+    --spacing-row: 44px;
+    --spacing-row-task: 44px;
+    --spacing-row-file: 44px;
+  }
+}

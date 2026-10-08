@@ -164,7 +164,7 @@ function RowMenu({ openRef, ...actions }: RowMenuActions & { openRef: RefObject<
             aria-label="任务操作"
             {...props}
             ref={(node) => { props.ref.current = node; triggerRef.current = node; }}
-            className="absolute top-1/2 right-2xs grid size-xl -translate-y-1/2 place-items-center rounded-md text-fg-muted opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100 group-hover:opacity-100"
+            className="touch-target absolute top-1/2 right-2xs grid size-xl -translate-y-1/2 place-items-center rounded-md text-fg-muted [@media(hover:none)]:opacity-100 opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100 group-hover:opacity-100"
           >
             <MoreHorizontal className="size-md" />
           </button>
@@ -275,7 +275,7 @@ export const TaskItem = memo(function TaskItem({
         aria-current={selected}
         title={state != null ? `${thread.title} · ${state}` : thread.title}
         className={cn(
-          "relative flex h-row w-full items-center gap-xs rounded-md pr-xs pl-row-indent text-left text-body hover:bg-bg-hover",
+          "relative flex h-row w-full items-center gap-xs rounded-md pr-xs pl-row-indent text-left text-body hover:bg-bg-hover [@media(hover:none)]:pr-[calc(var(--spacing-touch)+var(--spacing-xs))]",
           selected && "bg-bg-active hover:bg-bg-active",
         )}
       >
@@ -297,7 +297,7 @@ export const TaskItem = memo(function TaskItem({
         </span>
         <OutcomeBadge outcome={thread.outcome} pr={thread.pr} />
         {/* The stamp gives way to the row's menu on hover, so the two never fight for the corner. */}
-        <span className="flex flex-none items-center gap-xs text-fg-faint text-sm group-hover:invisible group-has-[[aria-expanded=true]]:invisible">
+        <span className="flex flex-none items-center gap-xs text-fg-faint text-sm group-hover:invisible group-has-[[aria-expanded=true]]:invisible [@media(hover:none)]:hidden">
           {(thread.workspace != null || thread.workspaceState != null) && <GitFork className="size-md" aria-label="在 worktree 里" />}
           {thread.transition != null ? (
             <Shimmer as="span">{TRANSITION_LABELS[thread.transition]}</Shimmer>

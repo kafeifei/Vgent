@@ -1,6 +1,6 @@
 import { isNoProject } from "@/lib/noProject";
 import type { UIMessage } from "ai";
-import { ChevronLeft, FileDiff, FolderTree, ListChecks, ListTodo, Terminal } from "lucide-react";
+import { ChevronLeft, FileDiff, FolderTree, ListChecks, ListTodo, Terminal, X } from "lucide-react";
 import { ChangesPanel } from "@/features/changes/ChangesPanel";
 import type { ChangesView } from "@/features/changes/useChanges";
 import { FilesPanel } from "@/features/files/FilesPanel";
@@ -65,6 +65,7 @@ export function RightPane({
   onBuild,
   onOpenPicture,
   onOpenFile,
+  onClose,
 }: {
   queue: QueueItem[];
   open: boolean;
@@ -95,6 +96,7 @@ export function RightPane({
   onBuild: (threadId: string, content: string) => Promise<void>;
   onOpenPicture: (path: string) => void;
   onOpenFile: (file: string) => void;
+  onClose?: () => void;
 }) {
   const changeCount = changes.snapshot?.files.length ?? 0;
   // 无项目 has no repository, so there is no diff to open: 变更 is not offered rather than opened onto an error.
@@ -106,7 +108,9 @@ export function RightPane({
   if (tab === "home") {
     return (
       <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg">
-        <div data-tauri-drag-region="deep" className="h-topbar flex-none" />
+        <div data-tauri-drag-region="deep" className="flex h-topbar flex-none items-center px-sm">
+          {onClose != null && <button type="button" onClick={onClose} className="touch-target inline-flex items-center gap-xs text-fg-muted"><ChevronLeft className="size-lg" />返回对话</button>}
+        </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1.25 pt-2xs">
           {place != null && <div className="truncate px-row-pad pb-2xs text-fg-muted text-sm">在 {place}</div>}
           {tabs.map(({ id, label, Icon }) => (
@@ -114,7 +118,7 @@ export function RightPane({
               key={id}
               type="button"
               onClick={() => onTab(id)}
-              className="flex h-7 w-full flex-none items-center gap-xs rounded-md px-row-pad text-left text-body text-fg-secondary hover:bg-bg-hover hover:text-fg"
+              className="flex h-row w-full flex-none items-center gap-xs rounded-md px-row-pad text-left text-body text-fg-secondary hover:bg-bg-hover hover:text-fg"
             >
               <Icon className="size-lg flex-none text-fg-muted" />
               <span className="min-w-0 truncate">{label}</span>
@@ -128,16 +132,17 @@ export function RightPane({
 
   return (
     <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden border-border border-l bg-bg">
-      <div role="tablist" data-tauri-drag-region="deep" className="flex h-topbar flex-none items-center gap-3xs border-border border-b pl-xs pr-sm">
+      <div data-tauri-drag-region="deep" className="flex h-topbar flex-none items-center gap-3xs border-border border-b pl-xs pr-sm">
         <button
           type="button"
           aria-label="回到列表"
           title="回到列表"
           onClick={() => onTab("home")}
-          className="grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg"
+          className="touch-target grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg"
         >
           <ChevronLeft className="size-lg" />
         </button>
+        <div role="tablist" aria-label="任务详情" className="flex min-w-0 items-center gap-3xs overflow-x-auto">
         {tabs.map(({ id, label, Icon }) => {
           const count = countOf(id);
           return (
@@ -146,10 +151,11 @@ export function RightPane({
               role="tab"
               type="button"
               title={label}
+              aria-label={label}
               aria-selected={tab === id}
               onClick={() => onTab(id)}
               className={cn(
-                "relative inline-flex h-xl items-center gap-3xs rounded-md px-xs text-fg-muted hover:bg-bg-hover hover:text-fg",
+                "touch-target relative inline-flex h-xl shrink-0 items-center gap-3xs rounded-md px-xs text-fg-muted hover:bg-bg-hover hover:text-fg",
                 tab === id && "bg-bg-active text-fg",
               )}
             >
@@ -160,8 +166,9 @@ export function RightPane({
             </button>
           );
         })}
+        </div>
         {/* The pane's toggle is pinned to the window's right edge, over this spot. */}
-        <span aria-hidden className="ml-auto size-xl flex-none" />
+        {onClose != null ? <button type="button" aria-label="返回对话" onClick={onClose} className="touch-target ml-auto grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover"><X className="size-lg" /></button> : <span aria-hidden className="ml-auto size-xl flex-none" />}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-sm">
@@ -175,7 +182,7 @@ export function RightPane({
                 <button
                   key={item.anchor}
                   type="button"
-                  onClick={() => jumpTo(item.anchor)}
+                  onClick={() => { onClose?.(); requestAnimationFrame(() => jumpTo(item.anchor)); }}
                   className="mb-2xs flex w-full items-center gap-xs rounded-sm border border-border p-xs text-left text-sm hover:border-border-strong hover:bg-bg-hover"
                 >
                   <span

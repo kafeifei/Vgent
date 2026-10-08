@@ -52,7 +52,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
 
   return (
     <div
-      className="fixed inset-0 z-30 flex justify-center bg-bg-scrim pt-[calc(var(--spacing-3xl)*2)]"
+      className="absolute inset-0 z-30 flex justify-center bg-bg-scrim p-sm md:pt-[calc(var(--spacing-3xl)*2)]"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -61,7 +61,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
-        className="flex h-fit max-h-[calc(var(--spacing-3xl)*8)] w-[calc(var(--spacing-log-max)*0.7)] max-w-[calc(100%-var(--spacing-xl))] flex-col overflow-hidden rounded-xl bg-bg-elevated shadow-lg ring-1 ring-border"
+        className="flex h-fit max-h-[min(100%,calc(var(--spacing-3xl)*8))] w-[calc(var(--spacing-log-max)*0.7)] max-w-full flex-col overflow-hidden rounded-xl bg-bg-elevated shadow-lg ring-1 ring-border"
       >
         <input
           autoFocus

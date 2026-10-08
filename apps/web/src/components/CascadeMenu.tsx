@@ -1,6 +1,7 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { isTouchInput, useNarrowLayout } from "@/lib/viewport";
 import { entryRow, focusRow, handleMenuKeyDown, isHeldEnter, menuIntent, menuRows } from "./menuKeys";
 
 /**
@@ -120,7 +121,7 @@ export function CascadeLevel({
               aria-expanded={submenu(node) ? active?.key === node.key : undefined}
               {...(node.title != null ? { title: node.title } : {})}
               {...(node.selected === true ? { "data-selected": "" } : {})}
-              onMouseEnter={(event) => activate(node, event.currentTarget, false)}
+              onMouseEnter={(event) => { if (!isTouchInput()) activate(node, event.currentTarget, false); }}
               onMouseLeave={cancel}
               // Focus on another row lets go of a submenu that belongs to none of them.
               onFocus={() => {
@@ -195,6 +196,7 @@ function Toggle({ on }: { on: boolean }) {
  * field of its own (the model list's search box, `autoFocus`) has already put it.
  */
 function Flyout({ anchor, focusIn, onClose, children }: { anchor: DOMRect; focusIn: boolean; onClose: () => void; children: ReactNode }) {
+  const narrow = useNarrowLayout();
   const ref = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
 
@@ -221,9 +223,10 @@ function Flyout({ anchor, focusIn, onClose, children }: { anchor: DOMRect; focus
       onKeyDown={(event) => {
         if (ref.current != null) handleMenuKeyDown(event, ref.current, { nested: true, closeSubmenu: onClose });
       }}
-      style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
+      style={narrow ? { left: 4, right: 4, top: "calc(var(--app-top, 0px) + env(safe-area-inset-top) + 4px)", maxHeight: "calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 8px)", maxWidth: "none", overflowY: "auto" } : { left: position?.left ?? -9999, top: position?.top ?? -9999 }}
       className={cn("fixed z-40 min-w-[calc(var(--spacing-3xl)*2.4)] max-w-[calc(var(--spacing-3xl)*5)] outline-hidden", PANEL)}
     >
+      {narrow && <button type="button" onClick={onClose} className="touch-target mb-xs inline-flex items-center gap-xs rounded-md px-xs text-fg-muted text-sm"><ChevronLeft className="size-md" />返回上一级</button>}
       {children}
     </div>
   );

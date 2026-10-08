@@ -736,3 +736,10 @@ Codex 原生 `commandExecution.commandActions` 从适配器保留到工具输入
 - 自研：`createVgentAgent` 的 `subagents` / `todos`，记忆关掉就不传 `memoryDir`。
 
 验证：`engine-options.test.ts`（默认值、覆盖、三家的映射、MCP 转换），`app.test.ts`（下发、只存差异、非法值 400），`engine.test.ts`（自研的三个开关）。`engine-options.smoke.test.ts`（`VGENT_SMOKE=1`）对真运行时：Claude Code 用 `VGENT_SMOKE_CLAUDE_ACCOUNT` 指一个 app 管的账号，ToolSearch 查 WebSearch / WebFetch / Agent，关掉后查不到，TodoWrite 能用；Codex 列工具看 spawn_agent，搜索用 `VGENT_SMOKE_CODEX_MODEL=gpt-5.5` 看「Search」步骤；OpenCode 列工具看 websearch 和 memory，调一次 memory 回「记忆为空」，关掉后两个都不在。Claude 的自动记忆、Codex 的记忆、OpenCode 的 LSP 只验到配置传进去。
+
+## 2026-10-08：远程 Web 的手机布局
+
+- `lib/viewport.ts` 统一 767px 窄屏边界，`useWorkbench` 在手机初始关闭两侧栏，导航时收起面板；桌面保留三栏和宽度偏好。`WorkbenchPane` 让同一份侧栏在窄屏成为模态面板，主对话保持挂载并设为 `inert`，复用 `useModalFocus` 管理焦点和 Escape。
+- `App` 监听 `VisualViewport` 的 resize / scroll，把可见高度和偏移写入根节点 CSS 变量；没有该 API 时使用窗口高度，缩放时不重排页面。`viewport-fit=cover` 与根节点的 safe-area padding 处理刘海及底部安全区。
+- 触屏尺寸通过共享 tokens 和 `touch-target` 工具类应用，输入至少 16px，主要触摸目标至少 44px。`Composer` 在窄屏上下分行，粗指针设备回车换行，显式发送 / 排队；附件和任务菜单不依赖悬停。`Popover` 限制在可见窗口内，`CascadeMenu` 在窄屏逐级覆盖并提供返回按钮。
+- 验证：视口监听回归测试覆盖键盘高度、页面偏移、缩放和清理，workbench 测试覆盖手机初态及导航；Chrome 触屏模拟覆盖 320 / 375 / 390 / 430px、短视口、草稿保留、菜单和桌面三栏。未用实体 iPhone 或真实隧道验证。

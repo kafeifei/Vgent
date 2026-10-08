@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { UIMessage } from "ai";
-import { ArrowUp, ChevronDown, File, FileText, Folder, Plus, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, File, FileText, Folder, ListPlus, Plus, Square, X } from "lucide-react";
 import { UrlFigure } from "@/components/Figure";
 import { ModelPicker, effectiveModel } from "@/components/ModelPicker";
 import type { OptionsSet } from "@/components/modelChoices";
@@ -32,6 +32,7 @@ import { MODES, modeRows } from "./modes";
 import { SlashMenu } from "./SlashMenu";
 import { findSlash, matchSlash, removeSlash, type Slash, type SlashCommand } from "./slash";
 import { isImeKeyEvent } from "@/lib/ime";
+import { isTouchInput } from "@/lib/viewport";
 
 export const COMPOSER_PLACEHOLDER = "规划、构建，/ 输入命令，@ 引用上下文";
 const FOLLOW_UP_PLACEHOLDER = "继续追问";
@@ -447,7 +448,7 @@ export function Composer({
                   type="button"
                   aria-label={`移除 ${entry.name}`}
                   onClick={() => onAttachments((current) => current.filter((other) => other.id !== entry.id))}
-                  className="absolute top-3xs right-3xs grid size-lg place-items-center rounded-full bg-fg text-bg opacity-0 focus-visible:opacity-100 group-hover/tile:opacity-100"
+                  className="absolute top-3xs right-3xs grid size-lg place-items-center rounded-full bg-fg text-bg [@media(hover:none)]:opacity-100 opacity-0 focus-visible:opacity-100 group-hover/tile:opacity-100"
                 >
                   <X className="size-sm" />
                 </button>
@@ -456,7 +457,7 @@ export function Composer({
           </div>
         )}
 
-        <div className={cn("flex items-end gap-2xs p-1.25", big && "flex-wrap px-xs pt-xs")}>
+        <div className={cn("flex items-end gap-2xs p-1.25 max-md:flex-wrap", big && "flex-wrap px-xs pt-xs")}>
           {/* 「+」 picks files, nothing else. Pasting or dropping them onto the
               box does the same; 模式 lives in the `/` menu. */}
           <button
@@ -464,11 +465,11 @@ export function Composer({
             aria-label="添加文件"
             title="添加文件或图片（也可以直接粘贴、拖进来）"
             onClick={() => fileInput.current?.click()}
-            className="grid size-7 flex-none place-items-center rounded-full bg-bg-active text-fg-muted hover:bg-bg-strong hover:text-fg"
+            className="touch-target grid size-7 flex-none place-items-center rounded-full bg-bg-active text-fg-muted hover:bg-bg-strong hover:text-fg"
           >
             <Plus className="size-lg" />
           </button>
-          <div className={cn("relative min-w-0 flex-1", big && "order-first basis-full")}>
+          <div className={cn("relative min-w-0 flex-1 max-md:order-first max-md:basis-full", big && "order-first basis-full")}>
             {/* The pill layer: the textarea's own text is transparent above it. */}
             <div
               ref={mirror}
@@ -489,7 +490,9 @@ export function Composer({
             <textarea
               ref={textarea}
               value={value}
-              autoFocus={autoFocus}
+              autoFocus={autoFocus && !isTouchInput()}
+              aria-label={big ? "任务内容" : "消息"}
+              enterKeyHint={isTouchInput() ? "enter" : "send"}
               rows={1}
               placeholder={big ? COMPOSER_PLACEHOLDER : FOLLOW_UP_PLACEHOLDER}
               onChange={(event) => {
@@ -571,12 +574,14 @@ export function Composer({
                   return;
                 }
                 if (event.key === "Enter" && !event.shiftKey) {
+                  // A phone keyboard needs its Return key for paragraphs; send is a visible button.
+                  if (isTouchInput() && !event.metaKey && !event.ctrlKey) return;
                   event.preventDefault();
-                  onSubmit(event.metaKey || (live && attachments.length > 0) ? "queue" : "steer");
+                  onSubmit(event.metaKey || event.ctrlKey || (live && attachments.length > 0) ? "queue" : "steer");
                 }
               }}
               className={cn(
-                "relative block max-h-[40vh] w-full resize-none bg-transparent px-2xs py-3xs text-md text-transparent caret-fg leading-chat outline-none placeholder:text-fg-faint",
+                "relative block max-h-[min(40vh,calc(var(--app-height,100dvh)*0.3))] w-full resize-none bg-transparent px-2xs py-3xs text-md text-transparent caret-fg leading-chat outline-none placeholder:text-fg-faint",
                 big && "min-h-[calc(var(--leading-chat)*3)]",
               )}
             />
@@ -624,18 +629,23 @@ export function Composer({
                 type="button"
                 {...(chip.title != null ? { title: chip.title } : {})}
                 {...props}
-                className="inline-flex h-7 min-w-0 max-w-[50%] items-center gap-3xs rounded-full px-xs text-fg-muted text-sm hover:bg-bg-hover hover:text-fg"
+                className="touch-target inline-flex h-7 min-w-0 max-w-[50%] items-center gap-3xs rounded-full px-xs text-fg-muted text-sm hover:bg-bg-hover hover:text-fg"
               >
                 <span className="min-w-0 max-w-[36ch] truncate">{chip.label}</span>
                 <ChevronDown className="size-sm flex-none text-fg-faint" />
               </button>
             )}
           />
-          {big && <span className="flex-1" />}
+          <span className={cn("flex-1", !big && "md:hidden")} />
           {/* Stop remains available while writing a follow-up. */}
           {live && showSend && onStop != null && (
-            <button type="button" aria-label="停止" onClick={onStop} className="grid size-7 flex-none place-items-center rounded-full bg-bg-active text-fg hover:opacity-85">
+            <button type="button" aria-label="停止" onClick={onStop} className="touch-target grid size-7 flex-none place-items-center rounded-full bg-bg-active text-fg hover:opacity-85">
               <Square className="size-sm fill-current" />
+            </button>
+          )}
+          {live && value.trim() !== "" && attachments.length === 0 && (
+            <button type="button" aria-label="排队到下一回合" title="排队到下一回合" onClick={() => onSubmit("queue")} className="touch-target grid size-7 flex-none place-items-center rounded-full bg-bg-active text-fg-muted [@media(pointer:fine)]:hidden">
+              <ListPlus className="size-lg" />
             </button>
           )}
           <button
@@ -646,9 +656,9 @@ export function Composer({
               if (showSend) onSubmit(live && attachments.length > 0 ? "queue" : "steer");
               else onStop?.();
               // The click took the focus; the next message is typed without reaching for the mouse.
-              textarea.current?.focus();
+              if (showSend || !isTouchInput()) textarea.current?.focus();
             }}
-            className="grid size-7 flex-none place-items-center rounded-full bg-fg text-bg hover:opacity-85"
+            className="touch-target grid size-7 flex-none place-items-center rounded-full bg-fg text-bg hover:opacity-85"
           >
             {showSend ? <ArrowUp className="size-lg" /> : <Square className="size-sm fill-current" />}
           </button>

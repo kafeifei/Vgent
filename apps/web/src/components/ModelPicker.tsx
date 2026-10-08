@@ -1,4 +1,5 @@
 import { onModelsChanged } from "@/lib/modelEvents";
+import { isTouchInput } from "@/lib/viewport";
 import { onAccountsChanged } from "@/lib/accountEvents";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createClient, getToken, type ApiClient, type ModelPickPatch } from "@/lib/api";
@@ -332,9 +333,9 @@ function ModelList({
   });
 
   return (
-    <div className="w-[calc(var(--spacing-3xl)*5)]">
+    <div className="w-[calc(var(--spacing-3xl)*5)] max-md:w-full">
       <input
-        autoFocus
+        autoFocus={!isTouchInput()}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         placeholder="搜索模型"

@@ -52,11 +52,11 @@ export function ComposerStatusBar({
   const sums = changedFiles == null ? null : sumChanges(changedFiles);
 
   return (
-    <div className="mt-1.25 flex min-h-review-bar items-center gap-xs px-chat-inset text-fg-muted text-sm">
+    <div className="mt-1.25 flex min-h-review-bar items-center gap-xs px-chat-inset text-fg-muted text-sm max-md:flex-wrap">
       {branch != null && (
         <span
           title={branchTitle ?? "当前分支"}
-          className="inline-flex min-w-0 items-center gap-2xs"
+          className="inline-flex min-w-0 items-center gap-2xs max-md:max-w-[40%]"
         >
           <GitBranch className="size-md flex-none text-fg-faint" />
           <span className="min-w-0 truncate">{branch}</span>

@@ -17,6 +17,8 @@ import { type PaneKey, type PaneWidths, PANE_DEFAULT, clampPaneWidth, fitPaneWid
 import { usePrefs, usePrefsSync } from "@/lib/prefs";
 import { RightPaneToggle } from "@/features/taskheader/TaskHeader";
 import type { AccountId } from "@/lib/types";
+import { useNarrowLayout } from "@/lib/viewport";
+import { WorkbenchPane } from "./WorkbenchPane";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { FedRightPane, ThreadFeed } from "./threadFeed";
 import { ThreadView } from "./ThreadView";
@@ -47,6 +49,13 @@ export function Shell({ token }: { token: string }) {
     failedFirstSend,
     actions,
   } = workbench;
+  const narrow = useNarrowLayout();
+  useEffect(() => {
+    if (narrow) {
+      actions.closeLeft();
+      actions.closeRight();
+    }
+  }, [narrow, actions]);
   const { density, toggleTheme, toggleDensity } = usePrefs();
   // 主题和密度存在 server 上：桌面 app 每次启动换端口，浏览器本地存储等于清空。
   usePrefsSync(
@@ -170,9 +179,10 @@ export function Shell({ token }: { token: string }) {
           dragging ? "relative grid h-full min-h-0" : "relative grid h-full min-h-0 transition-[grid-template-columns] duration-[var(--duration-base)]"
         }
         style={{
-          gridTemplateColumns: `${left === "off" ? "0px" : leftTrack} minmax(0,1fr) ${!showRight ? "0px" : rightTrack}`,
+          gridTemplateColumns: narrow ? "minmax(0,1fr)" : `${left === "off" ? "0px" : leftTrack} minmax(0,1fr) ${!showRight ? "0px" : rightTrack}`,
         }}
       >
+        <WorkbenchPane narrow={narrow} open={left !== "off"} side="left" onClose={actions.closeLeft}>
         <Sidebar
           client={client}
           onManageAccount={manageAccount}
@@ -198,8 +208,9 @@ export function Shell({ token }: { token: string }) {
           onDelete={actions.deleteThread}
           onRename={actions.rename}
         />
+        </WorkbenchPane>
 
-        <main className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]">
+        <main inert={narrow && (left !== "off" || showRight) || undefined} className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]">
           {view === "thread" && thread != null ? (
             <ThreadView
               thread={thread}
@@ -239,6 +250,7 @@ export function Shell({ token }: { token: string }) {
         </main>
 
         {showRight && (
+          <WorkbenchPane narrow={narrow} open side="right" onClose={actions.closeRight}>
           <FedRightPane
             feed={feed}
             open={right.open}
@@ -258,10 +270,12 @@ export function Shell({ token }: { token: string }) {
             onBuild={actions.buildFromPlan}
             onOpenPicture={openPicture}
             onOpenFile={openFile}
+            {...(narrow ? { onClose: actions.closeRight } : {})}
           />
+          </WorkbenchPane>
         )}
 
-        {left !== "off" && (
+        {!narrow && left !== "off" && (
           <ResizeHandle
             side="left"
             offset={leftTrack}
@@ -274,7 +288,7 @@ export function Shell({ token }: { token: string }) {
             onReset={() => resetWidth("left")}
           />
         )}
-        {showRight && (
+        {!narrow && showRight && (
           <ResizeHandle
             side="right"
             offset={rightTrack}
@@ -289,7 +303,7 @@ export function Shell({ token }: { token: string }) {
         )}
       </div>
 
-      {view === "thread" && thread != null && (
+      {view === "thread" && thread != null && !(narrow && (left !== "off" || showRight)) && (
         // Pinned to the window, not to a column: opening the pane used to leave
         // this button on the conversation's right edge, short of the window's.
         <div className="pointer-events-none absolute top-0 right-0 z-10 flex h-topbar items-center pr-sm">

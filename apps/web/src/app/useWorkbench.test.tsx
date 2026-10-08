@@ -117,6 +117,28 @@ async function mount(snapshot: { threads: ThreadSummary[]; projects?: Project[] 
 }
 
 describe("the workbench's actions", () => {
+  it("starts a phone on the conversation and closes panes when navigating", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    server();
+    const bench = await mount({ threads: [thread("t1"), thread("t2")] });
+    expect(bench.now().left).toBe("off");
+    expect(bench.now().right.open).toBe(false);
+    await bench.tree.act(() => bench.now().actions.toggleLeft());
+    expect(bench.now().left).toBe("on");
+    await bench.tree.act(() => bench.now().actions.selectThread("t1"));
+    expect(bench.now().selectedThreadId).toBe("t1");
+    expect(bench.now().left).toBe("off");
+    await bench.tree.act(() => bench.now().actions.openChanges());
+    expect(bench.now().right.open).toBe(true);
+    await bench.tree.act(() => bench.now().actions.toggleLeft());
+    expect(bench.now().right.open).toBe(false);
+    await bench.tree.act(() => bench.now().actions.toggleRight());
+    expect(bench.now().left).toBe("off");
+    await bench.tree.act(() => bench.now().actions.newTask());
+    expect(bench.now().view).toBe("empty");
+    expect(bench.now().right.open).toBe(false);
+  });
+
   it("are one object for as long as the workbench lives, whatever the server pushes", async () => {
     server();
     const bench = await mount({ threads: [thread("t1"), thread("t2")] });

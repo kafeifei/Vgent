@@ -97,6 +97,7 @@
   --text-code: var(--text-code);
   --text-body: var(--text-body);
   --text-md: var(--text-md);
+  --text-input: var(--text-input);
   --text-lg: var(--text-lg);
   --text-xl: var(--text-xl);
   --leading-none: var(--leading-none);
@@ -167,8 +168,15 @@
   max-width: --value(--container-*);
 }
 
+@utility touch-target {
+  @media (pointer: coarse) {
+    min-width: var(--spacing-touch);
+    min-height: var(--spacing-touch);
+  }
+}
+
 /* ============================================================================
- * 唯一允许的全局规则：reset / body / 滚动条 / 两个 keyframes。
+ * 全局规则：reset / viewport / body / 滚动条 / keyframes。
  * 其余一切走 Tailwind 工具类。
  * ========================================================================== */
 @layer base {
@@ -188,6 +196,25 @@
     line-height: var(--leading-body);
     letter-spacing: -0.08px;
     -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    position: fixed;
+    top: var(--app-top, 0px);
+    width: 100%;
+    height: var(--app-height, 100dvh);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    overflow: hidden;
+  }
+
+  @media (pointer: coarse) {
+    button, a {
+      touch-action: manipulation;
+    }
+    [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"] {
+      min-height: var(--spacing-touch);
+    }
   }
 
   ::selection {
@@ -222,4 +249,9 @@
   .animate-breathe {
     animation: none;
   }
+}
+
+/* Input sizing must win over text-sm/code utilities to prevent iOS focus zoom. */
+@media (pointer: coarse) {
+  :where(input, textarea, select) { font-size: var(--text-input); }
 }

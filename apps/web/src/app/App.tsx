@@ -3,12 +3,14 @@ import { bootstrapToken, setToken, UNAUTHORIZED_EVENT } from "@/lib/api";
 import { ToastProvider } from "@/lib/toast";
 import { Shell } from "./Shell";
 import { isImeKeyEvent } from "@/lib/ime";
+import { useVisualViewport } from "@/lib/viewport";
 
 /**
  * The app is nothing but the token gate plus the shell: everything else lives
  * in `src/features/*` and `src/lib/*`.
  */
 export function App() {
+  useVisualViewport();
   const [token, setTokenState] = useState<string | null>(() => bootstrapToken());
 
   useEffect(() => {

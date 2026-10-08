@@ -20,7 +20,7 @@ export function SettingsOverlay({ onClose, children }: { onClose: () => void; ch
   return (
     <div
       role="presentation"
-      className="fixed inset-0 z-20 flex items-center justify-center bg-bg-scrim p-2xl backdrop-blur-xs"
+      className="absolute inset-0 z-20 flex items-center justify-center bg-bg-scrim p-0 backdrop-blur-xs md:p-2xl"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -32,13 +32,14 @@ export function SettingsOverlay({ onClose, children }: { onClose: () => void; ch
         aria-label="设置"
         tabIndex={-1}
         onKeyDown={trapTab}
-        className="relative flex h-full max-h-[calc(var(--spacing-3xl)*15)] w-full max-w-[calc(var(--spacing-log-max)+var(--spacing-3xl)*3)] min-h-0 flex-col overflow-hidden rounded-xl bg-bg-elevated shadow-lg ring-1 ring-border-strong outline-none"
+        className="relative flex h-full md:max-h-[calc(var(--spacing-3xl)*15)] w-full max-w-[calc(var(--spacing-log-max)+var(--spacing-3xl)*3)] min-h-0 flex-col overflow-hidden md:rounded-xl bg-bg-elevated shadow-lg ring-1 ring-border-strong outline-none"
       >
         <button
           type="button"
           title="关闭"
+          aria-label="关闭设置"
           onClick={onClose}
-          className="absolute top-sm right-sm z-10 grid size-lg place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg"
+          className="touch-target absolute top-xs right-xs z-10 grid size-lg place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg"
         >
           <X className="size-md" />
         </button>

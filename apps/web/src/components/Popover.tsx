@@ -10,6 +10,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import { isImeKeyEvent } from "@/lib/ime";
+import { useNarrowLayout } from "@/lib/viewport";
 import {
   EDITABLE,
   MENU_ROW,
@@ -126,6 +127,7 @@ export function Popover({
   /** Filled with an `open()` the owner can call — a row's right-click uses it. */
   openRef?: RefObject<(() => void) | null>;
 }) {
+  const narrow = useNarrowLayout();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -164,16 +166,25 @@ export function Popover({
       const height = panel?.height ?? 0;
       const left = align === "end" ? anchor.right - width : anchor.left;
       const top = side === "top" ? anchor.top - height - 4 : anchor.bottom + 4;
+      const viewportTop = window.visualViewport?.offsetTop ?? 0;
+      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
       setPosition({
         left: Math.max(4, Math.min(left, window.innerWidth - width - 4)),
-        top: Math.max(4, Math.min(top, window.innerHeight - height - 4)),
+        top: Math.max(viewportTop + 4, Math.min(top, viewportTop + viewportHeight - height - 4)),
       });
     };
     positionPanel();
     const observer = new ResizeObserver(positionPanel);
     if (panelRef.current) observer.observe(panelRef.current);
     window.addEventListener("resize", positionPanel);
-    return () => { observer.disconnect(); window.removeEventListener("resize", positionPanel); };
+    window.visualViewport?.addEventListener("resize", positionPanel);
+    window.visualViewport?.addEventListener("scroll", positionPanel);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", positionPanel);
+      window.visualViewport?.removeEventListener("resize", positionPanel);
+      window.visualViewport?.removeEventListener("scroll", positionPanel);
+    };
   }, [open, align, side]);
 
   // Focus moves into the panel as it opens. It has to be in there for the arrow
@@ -276,7 +287,16 @@ export function Popover({
             restoreFocus.current = false;
             setOpen(false);
           }}
-          style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
+          style={{
+            left: position?.left ?? -9999,
+            top: position?.top ?? -9999,
+            ...(narrow ? {
+              maxWidth: "calc(100vw - 8px)",
+              minWidth: "min(calc(var(--spacing-3xl)*3.4), calc(100vw - 8px))",
+              maxHeight: "calc(var(--app-height, 100dvh) - 8px)",
+              overflowY: "auto" as const,
+            } : {}),
+          }}
           className={cn(
             "fixed z-40 min-w-[calc(var(--spacing-3xl)*3.4)] max-w-[calc(var(--spacing-3xl)*6)] rounded-md bg-bg-elevated p-2xs shadow-popover outline-hidden",
             className,

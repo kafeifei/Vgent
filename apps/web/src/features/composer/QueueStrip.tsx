@@ -56,9 +56,9 @@ export function QueueStrip({
   };
 
   return (
-    <div className="border-border border-b px-xs py-3xs">
+    <div className="border-border border-b px-xs py-3xs max-md:max-h-[calc(var(--app-height,100dvh)*0.2)] max-md:overflow-y-auto">
       {items.map((item, index) => (
-        <div key={item.id} className="group flex h-row-file items-center gap-2xs rounded-sm px-3xs hover:bg-bg-hover">
+        <div key={item.id} className="group flex h-row-file items-center gap-2xs rounded-sm px-3xs hover:bg-bg-hover max-md:h-auto max-md:min-h-row-file max-md:flex-wrap">
           <span className={cn("w-24 flex-none truncate text-xs", item.mode === "steer" ? "text-brand" : "text-fg-muted")}>
             {item.mode === "steer" ? (item.applied === true ? "引导已送入" : item.accepted === true ? "引导已接收" : "引导待送入") : `排队 ${index + 1}`}
           </span>
@@ -132,7 +132,7 @@ export function QueueStrip({
                 aria-label="编辑"
                 title="编辑"
                 onClick={() => setEditing({ id: item.id, text: item.text })}
-                className="grid size-lg flex-none place-items-center rounded-sm text-fg-faint opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+                className="grid size-lg flex-none place-items-center rounded-sm text-fg-faint [@media(hover:none)]:opacity-100 opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <Pencil className="size-sm" />
               </button>
@@ -141,7 +141,7 @@ export function QueueStrip({
                 aria-label="删除"
                 title="删除"
                 onClick={() => onDelete(item.id)}
-                className="grid size-lg flex-none place-items-center rounded-sm text-fg-faint opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
+                className="grid size-lg flex-none place-items-center rounded-sm text-fg-faint [@media(hover:none)]:opacity-100 opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <X className="size-sm" />
               </button>

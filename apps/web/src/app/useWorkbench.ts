@@ -7,6 +7,7 @@ import { pruneDrafts } from "@/lib/drafts";
 import { ThreadChats } from "@/lib/threadChats";
 import { useServerState } from "@/lib/useServerState";
 import { useToast } from "@/lib/toast";
+import { isNarrowLayout } from "@/lib/viewport";
 import type { EngineDescriptor, EngineId, Project, ThreadMode, ThreadStatus, ThreadSummary, WorkspaceMode } from "@/lib/types";
 import { LIVE_STATUSES } from "@/lib/types";
 import { repoRelative } from "@/features/changes/paths";
@@ -114,8 +115,8 @@ export function useWorkbench(token: string) {
   }, [justCreated, state.connected, state.threads]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [view, setView] = useState<View>(() => (readThreadFromUrl() == null ? "empty" : "thread"));
-  const [left, setLeft] = useState<LeftMode>("on");
-  const [right, setRight] = useState<RightState>(RIGHT_INITIAL);
+  const [left, setLeft] = useState<LeftMode>(() => isNarrowLayout() ? "off" : "on");
+  const [right, setRight] = useState<RightState>(() => ({ ...RIGHT_INITIAL, open: !isNarrowLayout() }));
   const [palette, setPalette] = useState(false);
   const [grouping, setGrouping] = useState<Grouping>("project");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -193,6 +194,10 @@ export function useWorkbench(token: string) {
     writeThreadToUrl(threadId);
     setView(threadId == null ? "empty" : "thread");
     setSettingsOpen(false);
+    if (isNarrowLayout()) {
+      setLeft("off");
+      setRight((state) => ({ ...state, open: false }));
+    }
   }, []);
 
   // Opening a workspace is navigation. Clear the current task so its project
@@ -299,12 +304,24 @@ export function useWorkbench(token: string) {
         setView("empty");
         setSelectedThreadId(null);
         writeThreadToUrl(null);
+        if (isNarrowLayout()) {
+          setLeft("off");
+          setRight((state) => ({ ...state, open: false }));
+        }
       },
       setGrouping,
       openSettings: () => setSettingsOpen(true),
       closeSettings: () => setSettingsOpen(false),
-      toggleLeft: () => setLeft((mode) => (mode === "on" ? "off" : "on")),
-      toggleRight: () => setRight((state) => ({ ...state, open: !state.open })),
+      closeLeft: () => setLeft("off"),
+      closeRight: () => setRight((state) => ({ ...state, open: false })),
+      toggleLeft: () => {
+        setLeft((mode) => (mode === "on" ? "off" : "on"));
+        if (isNarrowLayout()) setRight((state) => ({ ...state, open: false }));
+      },
+      toggleRight: () => {
+        setRight((state) => ({ ...state, open: !state.open }));
+        if (isNarrowLayout()) setLeft("off");
+      },
       openRight: () => setRight((state) => ({ ...state, open: true })),
       setRightTab: (tab: RightTab) => setRight((state) => ({ ...state, tab })),
       selectChange,
@@ -627,10 +644,10 @@ export function useWorkbench(token: string) {
         actions.newTask();
       } else if (key === "j") {
         event.preventDefault();
-        setRight((state) => ({ ...state, open: !state.open }));
+        actions.toggleRight();
       } else if (key === "b") {
         event.preventDefault();
-        setLeft((mode) => (mode === "on" ? "off" : "on"));
+        actions.toggleLeft();
       } else if (key === ",") {
         // The macOS convention for 设置; pressing it again goes back to the task.
         event.preventDefault();

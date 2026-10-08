@@ -15,7 +15,7 @@ const GROUPINGS: readonly Grouping[] = ["project", "status", "updated"];
 
 /** The small icon buttons: the top bar's toggle, the section header's two, the foot's gear. */
 export const SIDEBAR_ICON_BUTTON =
-  "grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg";
+  "touch-target grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg";
 
 /**
  * One of the plain entries at the top. They are entries, not buttons with

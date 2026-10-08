@@ -163,7 +163,7 @@ export function EmptyState({
   return (
     <div className="grid h-full min-h-0 grid-rows-[1fr_auto_auto_1fr] px-md">
       <div />
-      <div className="mx-auto flex w-full max-w-log-max items-center gap-2xs text-fg-muted text-sm">
+      <div className="mx-auto flex w-full max-w-log-max flex-wrap items-center gap-2xs text-fg-muted text-sm">
         <ProjectPicker
           projects={projects}
           selectedId={projectId}
@@ -174,9 +174,9 @@ export function EmptyState({
             <button
               type="button"
               {...props}
-              className="inline-flex h-xl items-center gap-3xs rounded-sm px-xs hover:bg-bg-hover hover:text-fg"
+              className="touch-target inline-flex h-xl min-w-0 max-w-full items-center gap-3xs rounded-sm px-xs hover:bg-bg-hover hover:text-fg"
             >
-              <span>{noProject ? NO_PROJECT_NAME : (project?.name ?? "选择仓库")}</span>
+              <span className="truncate">{noProject ? NO_PROJECT_NAME : (project?.name ?? "选择仓库")}</span>
               <ChevronDown className="size-sm flex-none text-fg-faint" />
             </button>
           )}

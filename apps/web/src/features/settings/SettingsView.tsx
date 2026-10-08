@@ -140,18 +140,20 @@ export function SettingsView({ initialTab = "general", initialAccount, settings,
   };
 
   return (
-    <div className="flex h-full min-h-0">
-      <nav aria-label="设置" className="flex w-[calc(var(--spacing-3xl)*4)] flex-none flex-col gap-3xs border-border border-r bg-bg-sidebar p-md">
-        <h1 className="mb-sm px-sm font-semibold text-fg text-md leading-[var(--spacing-xl)]">设置</h1>
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <nav aria-label="设置" className="flex w-full flex-none flex-col gap-3xs border-border border-b bg-bg-sidebar p-sm md:w-[calc(var(--spacing-3xl)*4)] md:border-b-0 md:border-r md:p-md">
+        <h1 className="flex h-topbar items-center px-sm font-semibold text-fg text-md md:mb-sm md:h-auto md:leading-[var(--spacing-xl)]">设置</h1>
+        <div className="flex gap-3xs overflow-x-auto md:flex-col">
         {TABS.map((entry) => (
           <button key={entry.id} type="button" aria-current={tab === entry.id ? "page" : undefined} onClick={() => { setTab(entry.id); if (entry.id === "accounts") setAccount(undefined); }}
-            className={cn("flex h-row items-center gap-sm rounded-md px-sm text-left text-fg-secondary text-sm hover:bg-bg-hover hover:text-fg", tab === entry.id && "bg-bg-active text-fg")}>
+            className={cn("flex h-row shrink-0 items-center gap-sm whitespace-nowrap rounded-md px-sm text-left text-fg-secondary text-sm hover:bg-bg-hover hover:text-fg", tab === entry.id && "bg-bg-active text-fg")}>
             <entry.icon className="size-lg flex-none" />{entry.label}
           </button>
         ))}
+        </div>
       </nav>
       <div key={tab} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        <div className="flex flex-col gap-md px-2xl py-xl">{pages[tab]}</div>
+        <div className="flex flex-col gap-md px-sm py-md md:px-2xl md:py-xl">{pages[tab]}</div>
       </div>
     </div>
   );

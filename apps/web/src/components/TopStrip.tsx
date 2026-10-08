@@ -4,7 +4,7 @@ import { hasTrafficLights } from "@/lib/host";
 import { cn } from "@/lib/utils";
 
 export const STRIP_ICON_BUTTON =
-  "grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg aria-pressed:text-fg";
+  "touch-target grid size-xl flex-none place-items-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg aria-pressed:text-fg";
 
 /**
  * The centre column's top strip. There is no window bar above the columns, so

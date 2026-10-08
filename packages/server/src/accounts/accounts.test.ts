@@ -8,7 +8,7 @@ import { createGitHubAccounts } from "./github.js";
 import { createAccountRegistry, type AccountRegistry } from "./registry.js";
 import { createAccountService } from "./service.js";
 import { copilotEntry, createCopilotAccess, fitLevel } from "./copilot.js";
-import { parseClaudeUsage, parseCodexUsage, parseCopilotUsage } from "./usage.js";
+import { LapsedTokenError, parseClaudeUsage, parseCodexUsage, parseCopilotUsage } from "./usage.js";
 import { USAGE_FALLBACK_INTERVAL } from "./usage-cache.js";
 
 const signedOutCodex = async () => ({ codex: { available: false, source: null } });
@@ -71,7 +71,7 @@ function githubFixture(registry: AccountRegistry, users: Array<{ id: number; use
 
 const probeByDir = (who: Record<string, ClaudeLoginStatus>) => async (env?: NodeJS.ProcessEnv): Promise<ClaudeLoginStatus> => who[env?.CLAUDE_CONFIG_DIR ?? "machine"] ?? { loggedIn: false };
 
-async function serviceFixture(options: { claude?: Record<string, ClaudeLoginStatus>; users?: Array<{ id: number; username: string }>; fetch?: typeof fetch } = {}) {
+async function serviceFixture(options: { claude?: Record<string, ClaudeLoginStatus>; users?: Array<{ id: number; username: string }>; fetch?: typeof fetch; claudeToken?: (home: string | undefined) => Promise<string | undefined> } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), "vgent-accounts-"));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
   const registry = createAccountRegistry(dataDir);
@@ -85,6 +85,7 @@ async function serviceFixture(options: { claude?: Record<string, ClaudeLoginStat
     probeClaude: probeByDir(claude),
     probeCodex: async ({ env } = {}) => ({ codex: codex[env?.CODEX_HOME ?? ""] ?? { available: false, source: null } }),
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.claudeToken ? { claudeToken: options.claudeToken } : {}),
     cli: {
       login: async (_kind, home) => {
         let finish!: () => void, fail!: () => void;
@@ -305,6 +306,34 @@ describe("account service", () => {
     const service = createAccountService({ dataDir, probeClaude: async () => ({ loggedIn: true, method: "api_key" }), probeCodex: signedOutCodex, claudeToken: token });
     const result = await service.list({ usage: true });
     expect(result.accounts[0]?.method).toBe("api_key"); expect(token).not.toHaveBeenCalled();
+  });
+
+  it("does not call a lapsed stored token a lost login, and asks a fresh login for its quota at once", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      let token = async (): Promise<string | undefined> => { throw new LapsedTokenError(); };
+      let status = 200;
+      const fetcher = vi.fn(async (url: string) => status !== 200 ? new Response(null, { status })
+        : url.endsWith("/profile") ? Response.json({ account: { email: "a@example.com" } }) : Response.json({ five_hour: { utilization: 40 } })) as unknown as typeof fetch;
+      const { service, logins } = await serviceFixture({ claude: { machine: { loggedIn: true, email: "a@example.com" } }, fetch: fetcher, claudeToken: () => token() });
+      const lapsed = (await service.list({ usage: true })).accounts[0]?.usage;
+      expect(lapsed?.status).toBe("unavailable");
+      expect(fetcher).not.toHaveBeenCalled();
+
+      now += USAGE_FALLBACK_INTERVAL;
+      token = async () => "revoked";
+      status = 401;
+      expect((await service.list({ usage: true, refresh: true })).accounts[0]?.usage?.status).toBe("reauth");
+
+      await service.startLogin("claude", "claude");
+      status = 200;
+      logins[0]!.finish();
+      await vi.waitFor(() => expect(service.loginStatus()).toMatchObject({ state: "succeeded", accountId: "claude" }));
+      const renewed = (await service.list({ usage: true })).accounts[0]?.usage;
+      expect(renewed?.status).toBe("ready");
+      expect(renewed?.windows[0]?.usedPercent).toBe(40);
+    } finally { clock.mockRestore(); }
   });
 
   it("identity-only reads retain quotas without postponing their next refresh", async () => {

@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../store/atomic-file.js";
-import type { AccountKind, AccountSummary, AccountUsage } from "./types.js";
+import type { AccountId, AccountKind, AccountSummary, AccountUsage } from "./types.js";
 import { unavailable, UsageError } from "./usage.js";
 
 /** Product limits, not claims about a vendor's safe request rate. */
 export const USAGE_FALLBACK_INTERVAL = 15 * 60_000;
 export const USAGE_RATE_LIMIT_COOLDOWN = 30 * 60_000;
-type Entry = { nextAt: number; usage?: AccountUsage };
+type Entry = { nextAt: number; usage?: AccountUsage; account?: AccountId };
 type Cooldown = { until: number; failures: number };
 type File = { version: 1; entries: Record<string, Entry>; cooldowns: Partial<Record<AccountKind, Cooldown>> };
 const identity = (account: AccountSummary) => createHash("sha256").update(JSON.stringify([account.kind, account.id, account.email, account.username, account.method])).digest("hex");
@@ -60,8 +60,16 @@ export function createUsageCache(dataDir: string) {
     observe: (account: AccountSummary, usage: AccountUsage): Promise<void> => serialize(async () => {
       if (usage.status !== "ready") return;
       const file = await read(), key = identity(account), previous = file.entries[key];
-      file.entries[key] = { nextAt: previous?.nextAt ?? 0, usage: merge(previous?.usage, { ...usage, source: "conversation" }) };
+      file.entries[key] = { nextAt: previous?.nextAt ?? 0, account: account.id, usage: merge(previous?.usage, { ...usage, source: "conversation" }) };
       // Passive recovery does not lift a quota-endpoint cooldown.
+      await write(file);
+    }),
+    /** After a fresh login: what the account's earlier login got back, a refusal included, no longer holds. The platform's cooldown does. */
+    forget: (id: AccountId): Promise<void> => serialize(async () => {
+      const file = await read();
+      const stale = Object.keys(file.entries).filter(key => file.entries[key]!.account === id);
+      if (!stale.length) return;
+      for (const key of stale) delete file.entries[key];
       await write(file);
     }),
     query: (account: AccountSummary, fetchUsage: () => Promise<AccountUsage | undefined>): Promise<AccountUsage | undefined> => serialize(async () => {
@@ -71,7 +79,7 @@ export function createUsageCache(dataDir: string) {
       if (previous && (previous.nextAt > now || (previous.usage?.status === "ready" && now - Date.parse(previous.usage.fetchedAt) < USAGE_FALLBACK_INTERVAL))) return previous.usage;
       // Reserve durably BEFORE touching a credential or making a request. Refresh, account
       // settings, multiple windows and server restarts cannot bypass this reservation.
-      file.entries[key] = { ...previous, nextAt: now + USAGE_FALLBACK_INTERVAL };
+      file.entries[key] = { ...previous, nextAt: now + USAGE_FALLBACK_INTERVAL, account: account.id };
       await write(file);
       let usage: AccountUsage | undefined;
       try {
@@ -88,7 +96,7 @@ export function createUsageCache(dataDir: string) {
         }
       }
       if (usage?.status === "unavailable" && previous?.usage?.status === "ready") usage = { ...previous.usage, message: `${usage.message ?? "额度补查失败"}；显示上次结果`, ...(usage.retryAt ? { retryAt: usage.retryAt } : {}) };
-      file.entries[key] = { nextAt: Date.now() + USAGE_FALLBACK_INTERVAL, ...(usage ? { usage } : {}) };
+      file.entries[key] = { nextAt: Date.now() + USAGE_FALLBACK_INTERVAL, account: account.id, ...(usage ? { usage } : {}) };
       await write(file);
       return view(file.entries[key], file.cooldowns[account.kind]);
     }),

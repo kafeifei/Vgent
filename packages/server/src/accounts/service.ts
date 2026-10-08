@@ -251,6 +251,7 @@ export function createAccountService(options: {
             // The first GitHub account is what remote access runs as, unless it already runs as another.
             const remote = await options.remote?.getState();
             if (remote != null && remote.accountId == null) await options.remote?.selectAccount(id);
+            await usageCache.forget(id).catch(() => {});
             finish({ state: "succeeded", accountId: id });
           },
           (error: unknown) => finish({ state: "failed", error: controller.signal.aborted ? "登录已取消。" : githubFailure(error) }),
@@ -294,6 +295,7 @@ export function createAccountService(options: {
           return finish({ state: "failed", error: "这个账号已经添加过了。" });
         }
         if (!isDefaultAccount(id)) await registry.add({ id, kind });
+        await usageCache.forget(id).catch(() => {});
         finish({ state: "succeeded", accountId: id });
       }, async (error: unknown) => {
         if (!current()) return;

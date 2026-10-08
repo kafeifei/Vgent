@@ -10,7 +10,7 @@ import { authorizationLink, runCliLogin, type CliLogin } from "./cli-login.js";
 import { accountHome } from "./registry.js";
 import { isDefaultAccount } from "./spec.js";
 import type { AccountId } from "./types.js";
-import { object, UsageError } from "./usage.js";
+import { LapsedTokenError, object } from "./usage.js";
 
 /**
  * A Claude account other than the machine's own login is a Claude Code config
@@ -107,7 +107,7 @@ export async function readClaudeUsageToken(account: string | undefined): Promise
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return undefined; }
   const oauth = object(object(raw).claudeAiOauth);
-  if (typeof oauth.expiresAt === "number" && oauth.expiresAt <= Date.now()) throw new UsageError(401);
+  if (typeof oauth.expiresAt === "number" && oauth.expiresAt <= Date.now()) throw new LapsedTokenError();
   return typeof oauth.accessToken === "string" ? oauth.accessToken : undefined;
 }
 

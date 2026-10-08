@@ -63,6 +63,10 @@ export function parseCopilotUsage(raw: unknown): AccountUsage {
 export class UsageError extends Error {
   constructor(readonly status: number, readonly retryAt?: number) { super("Account usage request failed"); }
 }
+/** The CLI's stored access token has run out. The CLI renews it the next time it runs; the login itself is fine. */
+export class LapsedTokenError extends Error {
+  constructor() { super("Stored access token has lapsed"); }
+}
 export function retryAfter(value: string | null, now = Date.now()): number | undefined {
   if (!value?.trim()) return undefined;
   const seconds = Number(value);
@@ -84,7 +88,7 @@ export async function accountJson(url: string, headers: Record<string, string>, 
 }
 export function unavailable(error: unknown): AccountUsage {
   const reauth = error instanceof UsageError && [401, 403].includes(error.status);
-  return { status: reauth ? "reauth" : "unavailable", fetchedAt: new Date().toISOString(), windows: [], message: reauth ? "当前登录无法读取额度，请检查账号权限或重新登录" : error instanceof UsageError && error.status === 429 ? "平台已限制额度查询，已暂停补查；对话中的额度仍可更新" : "暂时无法读取额度，已暂停补查" };
+  return { status: reauth ? "reauth" : "unavailable", fetchedAt: new Date().toISOString(), windows: [], message: reauth ? "当前登录无法读取额度，请检查账号权限或重新登录" : error instanceof LapsedTokenError ? "额度要等 Claude Code 下次运行刷新登录后再补查" : error instanceof UsageError && error.status === 429 ? "平台已限制额度查询，已暂停补查；对话中的额度仍可更新" : "暂时无法读取额度，已暂停补查" };
 }
 
 /** Subscription limits reported by the existing Claude Code conversation, not token counts. */

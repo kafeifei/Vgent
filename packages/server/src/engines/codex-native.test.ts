@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodexNotification } from "./codex-app-server.js";
+import type { CodexNotification, CodexRequest } from "./codex-app-server.js";
 import type { EngineContext } from "./registry.js";
 import { createNativeCodexRunner } from "./codex-native.js";
+import { convertToModelMessages, readUIMessageStream, toUIMessageStream, type ModelMessage, type UIMessage } from "ai";
 
 const protocol = vi.hoisted(() => ({
   notify: undefined as ((event: CodexNotification) => void) | undefined,
+  onRequest: undefined as ((request: CodexRequest) => void) | undefined,
+  respond: vi.fn(), rejectRequest: vi.fn(), close: vi.fn(),
   request: vi.fn(), start: vi.fn(), dispose: vi.fn(), failInitialize: false,
 }));
 beforeEach(() => { vi.clearAllMocks(); protocol.failInitialize = false; });
@@ -20,10 +23,13 @@ vi.mock("./codex-app-server.js", () => ({
     async initialize() { if (protocol.failInitialize) throw new Error("init failed"); }
     async request(method: string, params: unknown) {
       protocol.request(method, params);
-      return method === "thread/start" ? { thread: { id: "thread" } } : { turn: { id: "turn" } };
+      return method === "thread/start" || method === "thread/resume" ? { thread: { id: "thread" } } : { turn: { id: "turn" } };
     }
     onNotification(callback: (event: CodexNotification) => void) { protocol.notify = callback; return () => { protocol.notify = undefined; }; }
-    async close() {}
+    onRequest(callback: (request: CodexRequest) => void) { protocol.onRequest = callback; return () => { protocol.onRequest = undefined; }; }
+    respond = protocol.respond;
+    rejectRequest = protocol.rejectRequest;
+    async close() { protocol.close(); }
   },
 }));
 
@@ -46,6 +52,148 @@ describe("native speed configuration", () => {
   });
 });
 
+const approvalContext = (extra: Partial<EngineContext> = {}) => ({
+  project: { repoPath: "/fixture" }, thread: { id: "fixture" },
+  permissionMode: "allow-reads", alwaysAllow: [], saveHarnessState: vi.fn(), ...extra,
+}) as unknown as EngineContext;
+const prompt: ModelMessage[] = [{ role: "user", content: "inspect" }];
+const signal = () => new AbortController().signal;
+const commandItem = { type: "commandExecution", id: "command", command: "pnpm test", cwd: "/fixture" };
+const requestApproval = (id: number | string, itemId = "command", method = "item/commandExecution/requestApproval") => {
+  protocol.onRequest!({ id, method, params: { threadId: "thread", turnId: "turn", itemId, command: "pnpm test", reason: "Run tests" } });
+};
+const complete = (status = "completed") => {
+  protocol.notify!({ method: "item/completed", params: { threadId: "thread", item: { ...commandItem, status, aggregatedOutput: "done", exitCode: 0 } } });
+  protocol.notify!({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+};
+async function collect(stream: Awaited<ReturnType<Awaited<ReturnType<typeof createNativeCodexRunner>>["stream"]>>["stream"]) {
+  const result = [];
+  for await (const part of stream) result.push(part);
+  return result;
+}
+
+describe("native approvals", () => {
+  it.each([
+    ["allow-reads", "read-only", "untrusted"],
+    ["allow-edits", "workspace-write", "untrusted"],
+    ["allow-all", "danger-full-access", "never"],
+  ] as const)("applies %s to new and resumed native threads", async (permissionMode, sandbox, approvalPolicy) => {
+    for (const resumed of [false, true]) {
+      const ctx = approvalContext({ permissionMode, ...(resumed ? { harnessState: { version: 1, sessionId: "fixture", codexThreadId: "thread", updatedAt: "now" } } : {}) });
+      const runner = await createNativeCodexRunner(ctx, {});
+      expect(protocol.request).toHaveBeenLastCalledWith(resumed ? "thread/resume" : "thread/start", expect.objectContaining({ sandbox, approvalPolicy }));
+      await runner.destroy();
+    }
+  });
+
+  it.each([true, false])("round trips approval %s through the AI SDK and resumes the same turn", async (approved) => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    try {
+      const { stream } = await runner.stream({ messages: prompt, abortSignal: signal() });
+      protocol.notify!({ method: "item/started", params: { threadId: "thread", item: commandItem } });
+      requestApproval(7);
+      let message: UIMessage | undefined;
+      for await (const update of readUIMessageStream({ stream: toUIMessageStream({ stream }) })) message = update;
+      expect(runner.hasUnfinishedTurn()).toBe(true);
+      expect(protocol.respond).not.toHaveBeenCalled();
+      expect(protocol.close).not.toHaveBeenCalled();
+      const part = message!.parts.find(part => part.type === "dynamic-tool");
+      expect(part).toMatchObject({ state: "approval-requested", approval: { id: "codex:number:7" } });
+      if (part?.type !== "dynamic-tool" || part.state !== "approval-requested") throw new Error("missing approval");
+      const answered: UIMessage = { ...message!, parts: [{ ...part, state: "approval-responded", approval: { ...part.approval, approved } }] };
+      const continuation = await runner.stream({ messages: await convertToModelMessages([answered]), abortSignal: signal() });
+      expect(protocol.respond).toHaveBeenCalledWith(7, { decision: approved ? "accept" : "decline" });
+      complete(approved ? "completed" : "declined");
+      let final: UIMessage | undefined;
+      for await (const update of readUIMessageStream({ message: answered, stream: toUIMessageStream({ stream: continuation.stream, originalMessages: [answered] }) })) final = update;
+      expect(final!.parts.find(part => part.type === "dynamic-tool")).toMatchObject({ state: approved ? "output-available" : "output-denied" });
+      expect(protocol.request.mock.calls.filter(call => call[0] === "turn/start")).toHaveLength(1);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+    } finally { await runner.destroy(); }
+  });
+
+  it("buffers a concurrent approval and answers each native request once", async () => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    try {
+      const first = await runner.stream({ messages: prompt, abortSignal: signal() });
+      requestApproval(1);
+      requestApproval("2", "second");
+      expect((await collect(first.stream)).filter(part => part.type === "tool-approval-request")).toHaveLength(1);
+      const answer = (approvalId: string): ModelMessage => ({ role: "tool", content: [{ type: "tool-approval-response", approvalId, approved: true }] });
+      const next = await runner.stream({ messages: [answer("codex:number:1")], abortSignal: signal() });
+      expect(await collect(next.stream)).toContainEqual(expect.objectContaining({ type: "tool-approval-request", approvalId: "codex:string:2" }));
+      const last = await runner.stream({ messages: [answer("codex:number:1"), answer("codex:string:2")], abortSignal: signal() });
+      complete();
+      await collect(last.stream);
+      expect(protocol.respond.mock.calls).toEqual([[1, { decision: "accept" }], ["2", { decision: "accept" }]]);
+    } finally { await runner.destroy(); }
+  });
+
+  it("applies command-scoped standing approvals and still asks for other commands", async () => {
+    const runner = await createNativeCodexRunner(approvalContext({ alwaysAllow: ["bash(pnpm test)"] }), {});
+    try {
+      const current = await runner.stream({ messages: prompt, abortSignal: signal() });
+      requestApproval(1);
+      expect(protocol.respond).toHaveBeenCalledWith(1, { decision: "accept" });
+      protocol.onRequest!({ id: 2, method: "item/commandExecution/requestApproval", params: { threadId: "thread", itemId: "publish", command: "pnpm publish" } });
+      expect(await collect(current.stream)).toContainEqual(expect.objectContaining({ type: "tool-approval-request", approvalId: "codex:number:2" }));
+      expect(protocol.respond).toHaveBeenCalledTimes(1);
+    } finally { await runner.destroy(); }
+  });
+
+  it("reports an exited runtime when the user answers a parked approval", async () => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    const current = await runner.stream({ messages: prompt, abortSignal: signal() });
+    requestApproval(1);
+    await collect(current.stream);
+    protocol.notify!({ method: "process/exited", params: { message: "runtime gone" } });
+    await expect(runner.stream({ messages: [{ role: "tool", content: [{ type: "tool-approval-response", approvalId: "codex:number:1", approved: true }] }], abortSignal: signal() })).rejects.toThrow("runtime gone");
+    expect(protocol.respond).not.toHaveBeenCalled();
+  });
+
+  it("keeps concurrent callbacks for one command on distinct approval cards", async () => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    try {
+      const first = await runner.stream({ messages: prompt, abortSignal: signal() });
+      requestApproval(1);
+      requestApproval(2);
+      await collect(first.stream);
+      const next = await runner.stream({ messages: [{ role: "tool", content: [{ type: "tool-approval-response", approvalId: "codex:number:1", approved: true }] }], abortSignal: signal() });
+      const parts = await collect(next.stream);
+      expect(parts.find(part => part.type === "tool-approval-request")).toMatchObject({ toolCall: { toolCallId: "command:codex:number:2" } });
+      const last = await runner.stream({ messages: [{ role: "tool", content: [{ type: "tool-approval-response", approvalId: "codex:number:2", approved: false }] }], abortSignal: signal() });
+      complete();
+      expect(await collect(last.stream)).toContainEqual(expect.objectContaining({ type: "tool-output-denied", toolCallId: "command:codex:number:2" }));
+      expect(protocol.respond.mock.calls).toEqual([[1, { decision: "accept" }], [2, { decision: "decline" }]]);
+    } finally { await runner.destroy(); }
+  });
+
+  it("shows a native child's file patch before asking and cleans up a stopped approval", async () => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    const current = await runner.stream({ messages: prompt, abortSignal: signal() });
+    const changes = [{ path: "/fixture/a.txt", kind: { type: "add" }, diff: "hello" }];
+    protocol.notify!({ method: "item/started", params: { threadId: "child", item: { type: "fileChange", id: "patch", changes } } });
+    protocol.onRequest!({ id: 1, method: "item/fileChange/requestApproval", params: { threadId: "child", itemId: "patch" } });
+    expect((await collect(current.stream)).find(part => part.type === "tool-approval-request")).toMatchObject({ toolCall: { input: { changes } } });
+    await runner.destroy();
+    expect(protocol.close).toHaveBeenCalledOnce();
+    expect(protocol.respond).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("grants only the requested extra permissions for the current turn (%s)", async (approved) => {
+    const runner = await createNativeCodexRunner(approvalContext(), {});
+    try {
+      const current = await runner.stream({ messages: prompt, abortSignal: signal() });
+      protocol.onRequest!({ id: "permissions", method: "item/permissions/requestApproval", params: { threadId: "thread", itemId: "permissions", permissions: { network: { enabled: true }, fileSystem: null } } });
+      await collect(current.stream);
+      const next = await runner.stream({ messages: [{ role: "tool", content: [{ type: "tool-approval-response", approvalId: "codex:string:permissions", approved }] }], abortSignal: signal() });
+      expect(protocol.respond).toHaveBeenCalledWith("permissions", { permissions: approved ? { network: { enabled: true } } : {}, scope: "turn" });
+      complete();
+      await collect(next.stream);
+    } finally { await runner.destroy(); }
+  });
+});
+
 describe("native Codex command classification", () => {
   it.each([
     { actions: [{ type: "read", command: "cat a.ts", path: "/repo/a.ts", name: "a.ts" }, { type: "search", command: "rg x", query: "x", path: null }] },
@@ -65,7 +213,7 @@ describe("native Codex command classification", () => {
       for (;;) { const next = await reader.read(); if (next.done) break; parts.push(next.value); }
       const expected = { command: "opaque-command", cwd: "/fixture", ...(actions != null ? { commandActions: actions } : {}) };
       expect(parts.find(part => part.type === "tool-input-delta")).toMatchObject({ delta: JSON.stringify(expected) });
-      expect(parts.find(part => part.type === "tool-call")).toMatchObject({ toolName: "Bash", input: expected });
+      expect(parts.find(part => part.type === "tool-call")).toMatchObject({ toolName: "bash", input: expected });
       expect(parts.find(part => part.type === "tool-result")).toMatchObject({ input: expected, output: { output: "result", exitCode: 0 } });
     } finally {
       await runner.finish();

@@ -1,8 +1,11 @@
+import { isAllowlisted } from "@vgent/engine/allowlist";
+import { realpath } from "node:fs/promises";
+import { isInsideGitMetadata, resolveToolPath } from "@vgent/tools";
 import { CHATGPT_CODEX_BASE_URL, getCodexTokenProvider } from "@vgent/providers";
 import { DEFAULT_CODEX_DATA_DIR, prepareCodexHome, type CodexAuthEnvironment } from "@vgent/engines";
 import type { LanguageModelUsage, ModelMessage, TextStreamPart, ToolSet } from "ai";
 import { ensureNativeCodex } from "../native-codex-runtime.js";
-import { CodexAppServer, type CodexNotification } from "./codex-app-server.js";
+import { CodexAppServer, type CodexNotification, type CodexRequest } from "./codex-app-server.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 import { prepareCodexSpeedCatalog } from "../codex-catalog.js";
 import type { AccountUsage } from "../accounts/types.js";
@@ -95,10 +98,31 @@ function finishStep(usage: LanguageModelUsage, modelId: string): Part {
 }
 
 function toolName(type: string): string {
-  if (type === "commandExecution") return "Bash";
-  if (type === "fileChange") return "Edit";
+  if (type === "commandExecution") return "bash";
+  if (type === "fileChange") return "edit";
   if (type === "webSearch") return "Search";
   return type;
+}
+
+/** `untrusted` asks for every patch, even in workspace-write mode. Only
+ * automatically approve a complete patch whose source and move targets stay
+ * in this workspace; unresolved paths still go to the human. */
+async function isWorkspaceEdit(root: string, input: unknown): Promise<boolean> {
+  const changes = asObject(input).changes;
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  try {
+    const canonicalRoot = await realpath(root);
+    for (const raw of changes) {
+      const change = asObject(raw);
+      const path = asString(change.path);
+      if (path == null) return false;
+      const moved = asString(asObject(change.kind).move_path);
+      for (const target of moved == null ? [path] : [path, moved]) {
+        if (isInsideGitMetadata(canonicalRoot, await resolveToolPath(root, target))) return false;
+      }
+    }
+    return true;
+  } catch { return false; }
 }
 
 /** Native Codex app-server runner. Unlike `codex exec`, it owns `turn/steer`. */
@@ -147,8 +171,9 @@ export async function createNativeCodexRunner(
       cwd: ctx.project.repoPath,
       model: options.model ?? null,
       config,
-      sandbox: "danger-full-access",
-      approvalPolicy: "never",
+      sandbox: ctx.permissionMode === "allow-all" ? "danger-full-access" : ctx.permissionMode === "allow-edits" ? "workspace-write" : "read-only",
+      approvalPolicy: ctx.permissionMode === "allow-all" ? "never" : "untrusted",
+      approvalsReviewer: "user",
     };
     const result = prior == null
       ? await server.request("thread/start", params)
@@ -163,7 +188,13 @@ export async function createNativeCodexRunner(
 
   let turnId: string | undefined;
   let ended = false;
-  let emit: ((part: Part) => void) | undefined;
+  let sink: ((part: Part) => void) | undefined;
+  const buffered: Part[] = [];
+  const emit = (part: Part) => { if (sink != null) sink(part); else buffered.push(part); };
+  let streamError: Error | undefined;
+  let completed = false;
+  let removeAbort: (() => void) | undefined;
+  const approvals = new Map<string, { request: CodexRequest; toolCall: Extract<Part, { type: "tool-call" }> }>();
   let closeStream: (() => void) | undefined;
   let failStream: ((error: Error) => void) | undefined;
   const textOpen = new Set<string>();
@@ -183,13 +214,21 @@ export async function createNativeCodexRunner(
       return;
     }
     if (event.method === "process/exited") {
-      failStream?.(new Error(asString(params.message) ?? "Codex app-server exited"));
+      streamError = new Error(asString(params.message) ?? "Codex app-server exited");
+      failStream?.(streamError);
       return;
     }
-    if (asString(params.threadId) !== threadId || emit == null) return;
     const item = asObject(params.item);
     const id = asString(item.id) ?? asString(params.itemId);
     const type = asString(item.type);
+    if (ended) return;
+    // This process belongs to one task, including its native child threads.
+    // Keep their approvable operations, while text/usage still belongs to the
+    // parent transcript. File approval requests alone do not carry the patch.
+    if (asString(params.threadId) !== threadId && !(
+      (event.method === "item/started" || event.method === "item/completed")
+      && (type === "commandExecution" || type === "fileChange")
+    )) return;
     if (event.method === "turn/started" && turnId == null) {
       turnId = asString(asObject(params.turn).id);
       return;
@@ -224,6 +263,7 @@ export async function createNativeCodexRunner(
         const input = type === "commandExecution"
           ? { command: item.command, cwd: item.cwd, ...(Array.isArray(item.commandActions) ? { commandActions: item.commandActions } : {}) }
           : type === "fileChange" ? { changes: item.changes } : { query: item.query };
+        if (toolOpen.has(id)) return;
         toolOpen.set(id, { name, input });
         emit({ type: "tool-input-start", id, toolName: name, dynamic: true });
         emit({ type: "tool-input-delta", id, delta: JSON.stringify(input) });
@@ -253,6 +293,10 @@ export async function createNativeCodexRunner(
       const tool = toolOpen.get(id);
       if (tool != null) {
         toolOpen.delete(id);
+        if (item.status === "declined") {
+          emit({ type: "tool-output-denied", toolCallId: id, toolName: tool.name, providerExecuted: true });
+          return;
+        }
         const output = type === "commandExecution"
           ? { output: item.aggregatedOutput ?? "", exitCode: item.exitCode, durationMs: item.durationMs }
           : type === "fileChange" ? { changes: item.changes, status: item.status } : item;
@@ -265,7 +309,11 @@ export async function createNativeCodexRunner(
       for (const id of textOpen) emit({ type: "text-end", id });
       for (const id of reasoningOpen) emit({ type: "reasoning-end", id });
       textOpen.clear(); reasoningOpen.clear();
-      if (status === "failed") failStream?.(new Error(lastError ?? "Codex 回合失败"));
+      completed = true;
+      if (status === "failed") {
+        streamError = new Error(lastError ?? "Codex 回合失败");
+        failStream?.(streamError);
+      }
       else {
         if (status === "completed" && turnUsage != null) emit({ type: "finish", finishReason: "stop", rawFinishReason: undefined, totalUsage: turnUsage });
         closeStream?.();
@@ -273,16 +321,79 @@ export async function createNativeCodexRunner(
     }
   };
   const unsubscribe = server.onNotification(handle);
+  const pause = () => {
+    // Close text fragments at the stream boundary; native deltas can reopen them.
+    for (const id of textOpen) emit({ type: "text-end", id });
+    for (const id of reasoningOpen) emit({ type: "reasoning-end", id });
+    textOpen.clear(); reasoningOpen.clear();
+    closeStream?.();
+  };
+  const respond = (request: CodexRequest, approved: boolean) => {
+    if (request.method === "item/permissions/requestApproval") {
+      const permissions = approved ? Object.fromEntries(Object.entries(asObject(request.params.permissions)).filter(([, value]) => value != null)) : {};
+      server.respond(request.id, { permissions, scope: "turn" });
+    } else server.respond(request.id, { decision: approved ? "accept" : "decline" });
+  };
+  const handleRequest = async (request: CodexRequest) => {
+    const { method, params } = request;
+    const type = method === "item/commandExecution/requestApproval" ? "commandExecution"
+      : method === "item/fileChange/requestApproval" ? "fileChange"
+      : method === "item/permissions/requestApproval" ? "permissions" : undefined;
+    if (type == null || typeof params.threadId !== "string" || ended) {
+      server.rejectRequest(request.id, `Unsupported Codex request: ${method}`);
+      return;
+    }
+    const itemId = asString(params.itemId);
+    if (itemId == null) { server.rejectRequest(request.id, "Missing approval item ID"); return; }
+    const approvalId = `codex:${typeof request.id}:${request.id}`;
+    // One parent command may have concurrent subcommand/stdin callbacks.
+    // Give those cards distinct call IDs so one cannot overwrite another.
+    const id = params.approvalId != null || [...approvals.values()].some(pending => pending.toolCall.toolCallId === itemId)
+      ? `${itemId}:${approvalId}` : itemId;
+    // Requests can precede item/started; subcommand requests may also carry a
+    // more specific command than the parent item. Display the actual request.
+    const prior = toolOpen.get(itemId);
+    const input = type === "commandExecution"
+      ? { ...asObject(prior?.input), ...(params.command != null ? { command: params.command } : {}), ...(params.cwd != null ? { cwd: params.cwd } : {}) }
+      : type === "permissions" ? { permissions: params.permissions, cwd: params.cwd } : prior?.input ?? { grantRoot: params.grantRoot };
+    const name = type === "permissions" ? "request_permissions" : toolName(type);
+    const toolCall: Extract<Part, { type: "tool-call" }> = { type: "tool-call", toolCallId: id, toolName: name, input, dynamic: true, providerExecuted: true };
+    if (id !== itemId || prior == null || JSON.stringify(prior.input) !== JSON.stringify(input)) {
+      toolOpen.set(id, { name, input });
+      emit(toolCall);
+    }
+    const automatic = ctx.permissionMode === "allow-all" || isAllowlisted({ toolName: name, input, allowlist: ctx.alwaysAllow })
+      || (type === "fileChange" && ctx.permissionMode === "allow-edits" && await isWorkspaceEdit(ctx.project.repoPath, input));
+    if (ended) return;
+    if (automatic) {
+      respond(request, true);
+      if (id !== itemId) {
+        toolOpen.delete(id);
+        emit({ type: "tool-result", toolCallId: id, toolName: name, input, output: { approved: true }, dynamic: true, providerExecuted: true });
+      }
+      return;
+    }
+    approvals.set(approvalId, { request, toolCall });
+    emit({ type: "tool-approval-request", approvalId, toolCall, ...(asString(params.reason) != null ? { reason: String(params.reason) } : {}) });
+    pause();
+  };
+  const unsubscribeRequests = server.onRequest(request => {
+    void handleRequest(request).catch(error => {
+      streamError = error instanceof Error ? error : new Error(String(error));
+      failStream?.(streamError);
+    });
+  });
 
   return {
-    hasUnfinishedTurn: () => false,
+    hasUnfinishedTurn: () => !completed && turnId != null,
     async stream({ messages, abortSignal }) {
       const stream = new ReadableStream<Part>({
         start(controller) {
-          emit = (part) => controller.enqueue(part);
-          closeStream = () => { if (emit != null) { emit = undefined; controller.close(); } };
-          failStream = (error) => { if (emit != null) { emit = undefined; controller.error(error); } };
+          sink = (part) => controller.enqueue(part);
+          closeStream = () => { if (sink != null) { sink = undefined; removeAbort?.(); controller.close(); } };
+          failStream = (error) => { if (sink != null) { sink = undefined; removeAbort?.(); controller.error(error); } };
           controller.enqueue({ type: "start" });
+          for (const part of buffered.splice(0)) controller.enqueue(part);
         },
         cancel() { void close(); },
       });
@@ -291,7 +402,32 @@ export async function createNativeCodexRunner(
         void close();
       };
       abortSignal.addEventListener("abort", onAbort, { once: true });
+      removeAbort = () => abortSignal.removeEventListener("abort", onAbort);
       try {
+        if (streamError != null) throw streamError;
+        if (abortSignal.aborted) { onAbort(); throw new Error("Codex turn aborted"); }
+        if (turnId != null) {
+          const last = messages.at(-1);
+          if (last?.role !== "tool") throw new Error("Codex approval continuation has no tool response");
+          for (const part of last.content) {
+            if (part.type !== "tool-approval-response") continue;
+            const pending = approvals.get(part.approvalId);
+            if (pending == null) continue;
+            approvals.delete(part.approvalId);
+            emit({ type: "tool-approval-response", approvalId: part.approvalId, toolCall: pending.toolCall, approved: part.approved, ...(part.reason != null ? { reason: part.reason } : {}) });
+            respond(pending.request, part.approved);
+            if (pending.toolCall.toolCallId !== pending.request.params.itemId) {
+              const call = pending.toolCall;
+              toolOpen.delete(call.toolCallId);
+              emit(part.approved
+                ? { ...call, type: "tool-result", output: { approved: true } }
+                : { type: "tool-output-denied", toolCallId: call.toolCallId, toolName: call.toolName, providerExecuted: true });
+            }
+          }
+          if (approvals.size > 0) pause();
+          else if (completed) closeStream?.();
+          return { stream };
+        }
         const result = await server.request("turn/start", {
           threadId,
           input: [{ type: "text", text: lastUserText(messages) }],
@@ -307,12 +443,13 @@ export async function createNativeCodexRunner(
       } catch (error) {
         abortSignal.removeEventListener("abort", onAbort);
         unsubscribe();
+        unsubscribeRequests();
         await close();
         throw error;
       }
     },
     async steer(text, messageId) {
-      if (turnId == null || emit == null) throw new Error("Codex turn is no longer accepting guidance");
+      if (turnId == null || sink == null) throw new Error("Codex turn is no longer accepting guidance");
       await server.request("turn/steer", {
         threadId,
         expectedTurnId: turnId,
@@ -323,13 +460,17 @@ export async function createNativeCodexRunner(
     async finish() {
       if (ended) return;
       ended = true;
+      removeAbort?.();
       unsubscribe();
+      unsubscribeRequests();
       await close();
     },
     async destroy() {
       if (ended) return;
       ended = true;
+      removeAbort?.();
       unsubscribe();
+      unsubscribeRequests();
       await close();
     },
   };

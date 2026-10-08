@@ -9,6 +9,10 @@ export interface CodexNotification {
   params: JsonObject;
 }
 
+export interface CodexRequest extends CodexNotification {
+  id: string | number;
+}
+
 /** Resolve the CLI we package with the server, independent of the desktop app's PATH. */
 function codexCli(): string {
   const require = createRequire(import.meta.url);
@@ -45,6 +49,7 @@ export class CodexAppServer {
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #pending = new Map<number, { resolve: (value: JsonObject) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   readonly #listeners = new Set<(event: CodexNotification) => void>();
+  #requestHandler: ((request: CodexRequest) => void) | undefined;
   #nextId = 1;
   #buffer = "";
   #closed = false;
@@ -85,6 +90,20 @@ export class CodexAppServer {
   onNotification(listener: (event: CodexNotification) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  onRequest(handler: (request: CodexRequest) => void): () => void {
+    this.#requestHandler = handler;
+    return () => { this.#requestHandler = undefined; };
+  }
+
+  respond(id: string | number, result: JsonObject): void {
+    if (this.#closed) throw new Error("Codex app-server is closed");
+    this.#child.stdin.write(`${JSON.stringify({ id, result })}\n`);
+  }
+
+  rejectRequest(id: string | number, message: string): void {
+    if (!this.#closed) this.#child.stdin.write(`${JSON.stringify({ id, error: { code: -32601, message } })}\n`);
   }
 
   async initialize(): Promise<void> {
@@ -145,6 +164,14 @@ export class CodexAppServer {
       if (line === "") continue;
       let message: JsonObject;
       try { message = JSON.parse(line) as JsonObject; } catch { continue; }
+      // Both peers allocate request IDs. A server request can have the same
+      // numeric ID as one of ours; inspect its method before the pending map.
+      if (typeof message.method === "string" && (typeof message.id === "number" || typeof message.id === "string")) {
+        const request = { id: message.id, method: message.method, params: (message.params as JsonObject | undefined) ?? {} };
+        if (this.#requestHandler != null) this.#requestHandler(request);
+        else this.rejectRequest(request.id, `Unsupported Codex request: ${request.method}`);
+        continue;
+      }
       if (typeof message.id === "number") {
         const pending = this.#pending.get(message.id);
         if (pending == null) continue;

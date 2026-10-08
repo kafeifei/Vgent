@@ -736,3 +736,14 @@ Codex 原生 `commandExecution.commandActions` 从适配器保留到工具输入
 - 自研：`createVgentAgent` 的 `subagents` / `todos`，记忆关掉就不传 `memoryDir`。
 
 验证：`engine-options.test.ts`（默认值、覆盖、三家的映射、MCP 转换），`app.test.ts`（下发、只存差异、非法值 400），`engine.test.ts`（自研的三个开关）。`engine-options.smoke.test.ts`（`VGENT_SMOKE=1`）对真运行时：Claude Code 用 `VGENT_SMOKE_CLAUDE_ACCOUNT` 指一个 app 管的账号，ToolSearch 查 WebSearch / WebFetch / Agent，关掉后查不到，TodoWrite 能用；Codex 列工具看 spawn_agent，搜索用 `VGENT_SMOKE_CODEX_MODEL=gpt-5.5` 看「Search」步骤；OpenCode 列工具看 websearch 和 memory，调一次 memory 回「记忆为空」，关掉后两个都不在。Claude 的自动记忆、Codex 的记忆、OpenCode 的 LSP 只验到配置传进去。
+
+
+## 2026-10-08：Codex 原生审批
+
+服务端原生 Codex 的 `approvals` 能力开启，按全局运行模式传入 `thread/start` / `thread/resume`：询问为 `untrusted` + `read-only`，自动改文件为 `untrusted` + `workspace-write`，全自动为 `never` + `danger-full-access`，审批接收方显式设为 `user`。`untrusted` 原生仍会询问文件补丁，宿主只自动批准所有源路径和移动目标都经 `resolveToolPath` 确认在任务目录内、且不触及 `.git` 的补丁；其余交给用户。
+
+`CodexAppServer` 先区分带 method 的服务端请求，再匹配客户端请求的响应，支持字符串及数字请求 ID。主代理和原生子代理的命令、文件、额外权限请求转成 v7 `tool-approval-request`，关闭当前 UI 流并复用 RunManager 的 parked runner；回答通过原请求 ID 返回 `accept` / `decline`，额外权限仅授予请求的范围、有效期为当前回合。并行审批及暂停期间的事件缓冲到后续流，同一命令的多个审批回调使用独立卡片。拒绝落为 `output-denied`；停止销毁进程，重启按有状态引擎恢复为中断，不重放审批。未接入的原生请求明确返回协议错误。
+
+原生命令和编辑工具统一为 `bash` / `edit`，复用全局命令级 allowlist，避免「一直允许」意外放行整个 shell。审批卡展示原因、完整命令和 cwd，文件补丁逐文件展开。CLI 的旧 harness 路径仍只有 allow-all，以上取代早期服务端「Codex 从不 park」的记录。
+
+验证：真实随包 Codex 连接本地模拟 Responses 服务，实际写临时文件，覆盖命令/补丁的批准与拒绝、自动改文件、目录外补丁仍需审批及全自动；协议测试覆盖请求 ID 冲突、分片消息，适配器测试覆盖 v7 消息往返、并行审批、allowlist 和等待时进程退出。未调用付费模型。

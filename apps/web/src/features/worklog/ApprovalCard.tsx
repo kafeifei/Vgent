@@ -1,6 +1,6 @@
 import { BASH_TOOL, bashEntry, unlistedCommands } from "@vgent/engine/allowlist";
 import { getToolName } from "ai";
-import { describeTool, toolTitle, type ToolPart } from "./toolMeta";
+import { describeTool, field, toolTitle, type ToolPart } from "./toolMeta";
 
 /** What 「一直允许」 would write, and what the button calls it. */
 type AlwaysAllow = { label: string; entries: string[] };
@@ -43,6 +43,12 @@ export function ApprovalCard({
 }) {
   const display = describeTool(part);
   const offer = alwaysAllowOffer(getToolName(part), part.input, allowlist);
+  const input = part.input as Record<string, unknown> | undefined;
+  const command = field(input, "command");
+  const cwd = field(input, "cwd");
+  const changes = Array.isArray(input?.changes)
+    ? input.changes.filter((change): change is Record<string, unknown> => change != null && typeof change === "object") : [];
+  const reason = part.state === "approval-requested" ? part.approval.requestReason : undefined;
 
   return (
     <article id={id} className="rounded-md border border-warning bg-warning-bg">
@@ -54,7 +60,18 @@ export function ApprovalCard({
         <span className="ml-auto flex-none text-fg-faint text-xs">等待批准</span>
       </div>
       <div className="border-warning border-t px-sm py-card-pad">
-        <p className="m-0 mb-2xs text-fg-muted text-xs">当前权限模式不放行这个操作，需要你确认。</p>
+        <p className="m-0 mb-2xs text-fg-muted text-xs">{reason || "当前权限模式不放行这个操作，需要你确认。"}</p>
+        {cwd && <p className="mb-2xs break-all text-fg-muted text-xs">工作目录：{cwd}</p>}
+        {command && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-code">{command}</pre>}
+        {changes.map((change, index) => (
+          <details key={index} className="mb-2xs text-xs">
+            <summary className="cursor-pointer break-all">{String(change.path ?? "文件改动")}</summary>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-code">{String(change.diff ?? "")}</pre>
+          </details>
+        ))}
+        {input?.permissions != null && (
+          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-code">{JSON.stringify(input.permissions, null, 2)}</pre>
+        )}
         <div className="mt-xs flex flex-wrap items-center gap-xs">
           <button
             type="button"

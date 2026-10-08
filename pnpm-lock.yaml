@@ -291,6 +291,9 @@ importers:
       '@vgent/providers':
         specifier: workspace:*
         version: link:../providers
+      '@vgent/tools':
+        specifier: workspace:*
+        version: link:../tools
       ai:
         specifier: 7.0.111
         version: 7.0.111(zod@4.6.5)

@@ -17,6 +17,13 @@ import { isToolUIPart, type UIMessage } from "ai";
  * because the thread never leaves `awaiting-approval`. The server side
  * already tolerates this — `convertToModelMessages` drops `input-streaming`
  * parts — so once the resolved parts satisfy either rule, it's safe to send.
+ *
+ * The same again for a parallel call the engine has accepted but not run:
+ * OpenCode executes a step's calls in order and asks for the `bash` before it
+ * reaches the `grep` behind it, which the stream leaves at `input-available`
+ * (provider-executed, no output). Without this the approval the user gives is
+ * never posted, the card just disappears, and the task sits on
+ * `awaiting-approval` until the record is loaded again.
  */
 export function shouldSendAutomatically({ messages }: { messages: UIMessage[] }): boolean {
   const message = messages[messages.length - 1];
@@ -30,7 +37,13 @@ export function shouldSendAutomatically({ messages }: { messages: UIMessage[] })
   const lastStepToolParts = message.parts
     .slice(lastStepStartIndex + 1)
     .filter(isToolUIPart)
-    .filter((part) => part.state !== "input-streaming");
+    .filter((part) => part.state !== "input-streaming")
+    // An engine-side call the paused step has not got to yet: OpenCode runs a
+    // step's calls one after another, so a `bash` waiting on approval leaves
+    // the `grep` and `glob` issued beside it at `input-available`, with no
+    // output until the approval goes back. A client tool at `input-available`
+    // (`askUserQuestions`) is waiting on the human instead, and still blocks.
+    .filter((part) => !(part.state === "input-available" && part.providerExecuted === true));
 
   const approvalRule =
     lastStepToolParts.filter((part) => part.state === "approval-responded").length > 0 &&

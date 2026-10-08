@@ -24,6 +24,30 @@ describe("shouldSendAutomatically", () => {
     expect(shouldSendAutomatically({ messages })).toBe(true);
   });
 
+  it("sends when the approved call's parallel engine-side calls have not run yet (OpenCode)", () => {
+    const messages = [
+      assistant([
+        stepStart,
+        tool("read-1", "output-available", { input: {}, output: "…", providerExecuted: true }),
+        tool("grep-1", "input-available", { input: { pattern: "hello" }, providerExecuted: true }),
+        tool("glob-1", "input-available", { input: { pattern: "*.txt" }, providerExecuted: true }),
+        tool("bash-1", "approval-responded", { input: { command: "git status" }, providerExecuted: true, approval: { id: "ap1", approved: true } }),
+      ]),
+    ];
+    expect(shouldSendAutomatically({ messages })).toBe(true);
+  });
+
+  it("still waits on a client tool at input-available (a question for the human)", () => {
+    const messages = [
+      assistant([
+        stepStart,
+        tool("bash-1", "approval-responded", { input: {}, approval: { id: "ap1", approved: true } }),
+        tool("ask-1", "input-available", { input: { questions: [] } }),
+      ]),
+    ];
+    expect(shouldSendAutomatically({ messages })).toBe(false);
+  });
+
   it("does not send while the approved tool is still awaiting a response", () => {
     const messages = [
       assistant([

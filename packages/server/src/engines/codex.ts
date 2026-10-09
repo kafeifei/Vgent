@@ -13,16 +13,12 @@ import { DEFAULT_ACCOUNT, splitAccountSpec } from "../accounts/spec.js";
 import { COPILOT_SPEC_PREFIX } from "../accounts/copilot.js";
 import { copilotRouteFor, type CopilotRoute } from "./copilot.js";
 
-/**
- * 引擎能力表, the Codex row. `update_plan` exists but produces no UI part, and
- * this native app-server path has no host approval UI — so every Codex turn runs
- * 全自动, which `effectivePermission` is what decides.
- */
+/** Native app-server approvals share the standard approval cards. */
 const DESCRIPTOR: EngineDescriptor = {
   id: "codex",
   label: "Codex",
   capabilities: {
-    approvals: false,
+    approvals: true,
     askUser: false,
     planMode: false,
     compact: false,

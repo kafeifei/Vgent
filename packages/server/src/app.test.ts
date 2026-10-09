@@ -441,7 +441,7 @@ describe("createApp", () => {
     const app = makeApp(dir);
     const body = (await (await request(app, "/api/engines")).json()) as { engines: EngineDescriptor[] };
     expect(body.engines.map((entry) => entry.id)).toEqual(["codex", "claude-code", "vgent", "opencode"]);
-    expect(body.engines[0]).toMatchObject({ label: "Codex", capabilities: { approvals: false } });
+    expect(body.engines[0]).toMatchObject({ label: "Codex", capabilities: { approvals: true } });
     expect(body.engines[1]).toMatchObject({ label: "Claude Code", capabilities: { approvals: true, compact: true } });
   });
 
@@ -450,8 +450,7 @@ describe("createApp", () => {
     const app = makeApp(dir, createFakeEngine().factory);
     const project = (await (await postJson(app, "/api/projects", { repoPath: dir })).json()) as Project;
 
-    // 自动改文件 is the default run mode, and Codex cannot ask; the task is
-    // created anyway and simply runs 全自动 — see `effectivePermission`.
+    // Run mode is resolved when the turn starts, including for native Codex.
     const created = await postJson(app, "/api/threads", { projectId: project.id, engine: "codex" });
     expect(created.status).toBe(200);
     expect((await created.json()) as ThreadRecord).toMatchObject({ engine: "codex" });

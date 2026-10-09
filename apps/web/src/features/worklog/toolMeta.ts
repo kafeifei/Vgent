@@ -87,6 +87,8 @@ export function describeTool(part: ToolPart): ToolDisplay {
       const file = field(input, "file_path", "filePath", "path") ?? patchedFile(input);
       return { kind: "edit", verb: "编辑", target: file ?? "", ...(file != null ? { file } : {}) };
     }
+    case "request_permissions":
+      return { kind: "other", verb: "申请权限", target: field(input, "cwd") ?? "" };
     case "explore":
       return { kind: "agent", verb: "子代理·探索", target: oneLine(field(input, "prompt") ?? "", 100) };
     case "coder":
@@ -124,6 +126,7 @@ const TOOL_NAMES: Record<string, string> = {
   write: "写入",
   edit: "编辑",
   multiedit: "编辑",
+  request_permissions: "额外权限",
   explore: "探索子代理",
   coder: "编码子代理",
 };

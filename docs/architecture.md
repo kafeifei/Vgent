@@ -745,3 +745,12 @@ Codex 原生 `commandExecution.commandActions` 从适配器保留到工具输入
 - `App` 监听 `VisualViewport` 的 resize / scroll，把可见高度和偏移写入根节点 CSS 变量；没有该 API 时使用窗口高度，缩放时不重排页面。`viewport-fit=cover` 与根节点的 safe-area padding 处理刘海及底部安全区。
 - 触屏尺寸通过共享 tokens 和 `touch-target` 工具类应用，输入至少 16px，主要触摸目标至少 44px。`Composer` 在窄屏上下分行，粗指针设备回车换行，显式发送 / 排队；附件和任务菜单不依赖悬停。`Popover` 限制在可见窗口内，`CascadeMenu` 在窄屏逐级覆盖并提供返回按钮。
 - 验证：视口监听回归测试覆盖键盘高度、页面偏移、缩放和清理，workbench 测试覆盖手机初态及导航；Chrome 触屏模拟覆盖 320 / 375 / 390 / 430px、短视口、草稿保留、菜单和桌面三栏。未用实体 iPhone 或真实隧道验证。
+## 2026-10-08：Codex 原生审批
+
+服务端原生 Codex 的 `approvals` 能力开启，按全局运行模式传入 `thread/start` / `thread/resume`：询问为 `untrusted` + `read-only`，自动改文件为 `untrusted` + `workspace-write`，全自动为 `never` + `danger-full-access`，审批接收方显式设为 `user`。`untrusted` 原生仍会询问文件补丁，宿主只自动批准所有源路径和移动目标都经 `resolveToolPath` 确认在任务目录内、且不触及 `.git` 的补丁；其余交给用户。
+
+`CodexAppServer` 先区分带 method 的服务端请求，再匹配客户端请求的响应，支持字符串及数字请求 ID。主代理和原生子代理的命令、文件、额外权限请求转成 v7 `tool-approval-request`，关闭当前 UI 流并复用 RunManager 的 parked runner；回答通过原请求 ID 返回 `accept` / `decline`，额外权限仅授予请求的范围、有效期为当前回合。并行审批及暂停期间的事件缓冲到后续流，同一命令的多个审批回调使用独立卡片。拒绝落为 `output-denied`；停止销毁进程，重启按有状态引擎恢复为中断，不重放审批。未接入的原生请求明确返回协议错误。
+
+原生命令和编辑工具统一为 `bash` / `edit`，复用全局命令级 allowlist，避免「一直允许」意外放行整个 shell。审批卡展示原因、完整命令和 cwd，文件补丁逐文件展开。CLI 的旧 harness 路径仍只有 allow-all，以上取代早期服务端「Codex 从不 park」的记录。
+
+验证：真实随包 Codex 连接本地模拟 Responses 服务，实际写临时文件，覆盖命令/补丁的批准与拒绝、自动改文件、目录外补丁仍需审批及全自动；协议测试覆盖请求 ID 冲突、分片消息，适配器测试覆盖 v7 消息往返、并行审批、allowlist 和等待时进程退出。未调用付费模型。

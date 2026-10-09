@@ -29,7 +29,7 @@ describe("引擎能力表", () => {
       customProviders: true,
     });
     expect(registry.codex.descriptor.capabilities).toEqual({
-      approvals: false,
+      approvals: true,
       askUser: false,
       planMode: false,
       compact: false,
@@ -53,12 +53,12 @@ describe("引擎能力表", () => {
 describe("effectivePermission", () => {
   it("pins an engine that cannot ask to 全自动, whatever the run mode says", () => {
     for (const mode of MODES) {
-      expect(effectivePermission(registry.codex.descriptor.capabilities, settingsWith(mode)).permissionMode).toBe("allow-all");
+      expect(effectivePermission({ ...registry.codex.descriptor.capabilities, approvals: false }, settingsWith(mode)).permissionMode).toBe("allow-all");
     }
   });
 
   it("gives every engine that can ask the global run mode", () => {
-    for (const engine of ["claude-code", "vgent", "opencode"] as const) {
+    for (const engine of ["codex", "claude-code", "vgent", "opencode"] as const) {
       for (const mode of MODES) {
         expect(effectivePermission(registry[engine].descriptor.capabilities, settingsWith(mode)).permissionMode).toBe(mode);
       }

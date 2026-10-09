@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { alwaysAllowOffer } from "./ApprovalCard";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ApprovalCard, alwaysAllowOffer } from "./ApprovalCard";
 
 /** What the button offers for one `bash` call. */
 const offer = (command: string, allowlist: string[] = []) => alwaysAllowOffer("bash", { command }, allowlist);
@@ -37,4 +39,17 @@ describe("alwaysAllowOffer", () => {
   it("offers the tool itself for everything that is not bash", () => {
     expect(alwaysAllowOffer("write", { file_path: "a.txt" }, [])).toMatchObject({ entries: ["write"] });
   });
+});
+
+it("shows the full native command and patch before approval", () => {
+  const command = `echo ${"x".repeat(160)} && pnpm publish`;
+  const html = renderToStaticMarkup(createElement(ApprovalCard, {
+    part: { type: "dynamic-tool", toolName: "bash", toolCallId: "call", state: "approval-requested", input: { command, cwd: "/repo", changes: [{ path: "/repo/a.txt", diff: "+content" }] }, approval: { id: "approval", requestReason: "native reason" } },
+    id: "approval", allowlist: [], onRespond() {}, onAlwaysAllow() {},
+  }));
+  expect(html).toContain(`${"x".repeat(160)} &amp;&amp; pnpm publish`);
+  expect(html).toContain("工作目录：/repo");
+  expect(html).toContain("native reason");
+  expect(html).toContain("/repo/a.txt");
+  expect(html).toContain("+content");
 });

@@ -40,4 +40,16 @@ describe("运行位置's menu", () => {
     await tree.click(tree.byText("本机 · worktree"));
     expect(onPick).toHaveBeenCalledWith("worktree");
   });
+
+  it("will not hand out a worktree in a repo with no commits", async () => {
+    const markup = renderToStaticMarkup(createElement(WorkspaceItems, { workspace: "project", onPick: () => undefined, canWorktree: false }));
+    const [, worktreeRow] = markup.split("<button").slice(1);
+    expect(worktreeRow).toContain("disabled");
+
+    const onPick = vi.fn();
+    const tree = await renderTree(createElement(WorkspaceItems, { workspace: "project", onPick, canWorktree: false }));
+    trees.push(tree);
+    await tree.click(tree.byText("本机 · worktree"));
+    expect(onPick).not.toHaveBeenCalled();
+  });
 });

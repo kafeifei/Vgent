@@ -54,6 +54,14 @@ async function seededRepo(): Promise<string> {
 const byPath = (files: ChangedFile[], path: string): ChangedFile | undefined => files.find((file) => file.path === path);
 
 describe.skipIf(!hasGit)("createGit", () => {
+  it("tells a repo with commits apart from one without any", async () => {
+    const git = createGit();
+    const empty = await initRepo();
+    expect(await git.hasCommits(empty)).toBe(false);
+    const seeded = await seededRepo();
+    expect(await git.hasCommits(seeded)).toBe(true);
+  });
+
   it("reports nothing for a clean repo", async () => {
     const git = createGit();
     const dir = await seededRepo();

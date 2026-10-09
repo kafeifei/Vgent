@@ -68,6 +68,8 @@ export type DiffBase = string | { tree: string } | { from: string; to: string } 
 export interface Git {
   /** The branch a checkout is on right now; `null` when HEAD is detached. */
   branch(repoPath: string): Promise<string | null>;
+  /** Whether HEAD points at a commit — `false` in a freshly-initialized repo, where no worktree can be cut. */
+  hasCommits(repoPath: string): Promise<boolean>;
   /** `base` defaults to HEAD, or the empty tree in a repo with no commit yet. */
   changes(repoPath: string, base?: DiffBase): Promise<ChangesSnapshot>;
   fileDiff(repoPath: string, path: string, base?: DiffBase): Promise<FileDiff>;
@@ -309,6 +311,13 @@ export function createGit(options: CreateGitOptions = {}): Git {
     return currentBranch(repoPath);
   }
 
+  /** Whether HEAD is born: what decides if the 运行位置 picker offers a worktree at all. */
+  async function hasCommits(repoPath: string): Promise<boolean> {
+    await assertRepo(repoPath);
+    const result = await run(repoPath, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], [1]);
+    return result.code === 0;
+  }
+
   /** Rejects anything that could escape the repo before it ever reaches git. */
   function checkPath(repoPath: string, raw: string): string {
     if (raw.length === 0) throw new BadRequestError("path 不能为空", "invalid_path");
@@ -410,5 +419,5 @@ export function createGit(options: CreateGitOptions = {}): Git {
     return { path: entry.path };
   }
 
-  return { branch, changes, fileDiff, revert };
+  return { branch, hasCommits, changes, fileDiff, revert };
 }

@@ -26,13 +26,26 @@ export const WORKSPACES: ReadonlyArray<{ id: WorkspaceMode; label: string; hint:
   },
 ];
 
-/** 运行位置's menu: the title, and the two rows. */
-export function WorkspaceItems({ workspace, onPick }: { workspace: WorkspaceMode; onPick: (workspace: WorkspaceMode) => void }) {
+/** 运行位置's menu: the title, and the two rows. A repo with no commits has no HEAD to cut from, so its worktree row is disabled. */
+export function WorkspaceItems({
+  workspace,
+  onPick,
+  canWorktree = true,
+}: {
+  workspace: WorkspaceMode;
+  onPick: (workspace: WorkspaceMode) => void;
+  canWorktree?: boolean;
+}) {
   return (
     <>
       <PopTitle>运行位置</PopTitle>
       {WORKSPACES.map((entry) => (
-        <PopItem key={entry.id} selected={entry.id === workspace} onClick={() => onPick(entry.id)}>
+        <PopItem
+          key={entry.id}
+          selected={entry.id === workspace}
+          disabled={entry.id === "worktree" && !canWorktree}
+          onClick={() => onPick(entry.id)}
+        >
           <span className="flex flex-col gap-3xs whitespace-normal">
             <span className="text-fg">{entry.label}</span>
             <span className="text-fg-faint text-xs leading-snug">{entry.hint}</span>
@@ -107,7 +120,9 @@ export function EmptyState({
   const [mode, setMode] = useState<ThreadMode>("agent");
   const project = projects.find((entry) => entry.id === projectId);
   const noProject = isNoProject(projectId);
-  const workspace = noProject ? "project" : (pickedWorkspace ?? settings?.defaultWorkspace ?? "project");
+  /** A repo with no commits yet cannot cut a worktree; the row is disabled and the choice falls back to 主目录. */
+  const [canWorktree, setCanWorktree] = useState(true);
+  const workspace = noProject || !canWorktree ? "project" : (pickedWorkspace ?? settings?.defaultWorkspace ?? "project");
 
   /**
    * The branch the row above the composer names: whichever one this checkout is
@@ -118,12 +133,15 @@ export function EmptyState({
   const [branch, setBranch] = useState<string | null>(null);
   useEffect(() => {
     setBranch(null);
+    setCanWorktree(true);
     // 无项目 has no repository, so no branch either.
     if (projectId == null || isNoProject(projectId)) return;
     let cancelled = false;
     void client.getProjectBranch(projectId).then(
       (result) => {
-        if (!cancelled) setBranch(result.branch);
+        if (cancelled) return;
+        setBranch(result.branch);
+        setCanWorktree(result.hasCommits !== false);
       },
       () => undefined,
     );
@@ -213,6 +231,7 @@ export function EmptyState({
             {(close) => (
               <WorkspaceItems
                 workspace={workspace}
+                canWorktree={canWorktree}
                 onPick={(picked) => {
                   setPickedWorkspace(picked);
                   close();

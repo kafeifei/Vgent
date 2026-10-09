@@ -70,20 +70,14 @@ describe.skipIf(!hasGit)("workspace", () => {
     expect(await readFile(join(repo, "tracked.txt"), "utf8")).toBe("line1\nline2\n");
   });
 
-  it("gives a repo with no commits an empty-tree base, leaving its branch unborn", async () => {
+  it("refuses a repo with no commits", async () => {
     const dataDir = await tempDir("vgent-ws-data-");
     const repo = await tempDir("vgent-ws-repo-");
     await run(repo, "init", "-q", "-b", "main");
-    const workspace = await createWorktree({ dataDir, project: projectOf(repo), threadId: "empty000-0000-0000-0000-000000000001" });
-
-    expect(workspace.branch).toBe("vgent/empty000");
-    // The base commit holds the empty tree and hangs off the task's refs only.
-    expect((await run(repo, "rev-parse", `${workspace.baseCommit}^{tree}`)).stdout.trim()).toBe(
-      (await run(repo, "hash-object", "-t", "tree", "/dev/null")).stdout.trim(),
-    );
-    expect((await run(repo, "rev-parse", "refs/vgent/tasks/empty000-0000-0000-0000-000000000001")).stdout.trim()).toBe(workspace.baseCommit);
-    await expect(run(repo, "rev-parse", "--verify", "--quiet", "main")).rejects.toThrow();
-    expect((await run(workspace.path, "branch", "--show-current")).stdout.trim()).toBe("vgent/empty000");
+    await expect(createWorktree({ dataDir, project: projectOf(repo), threadId: "empty000-0000-0000-0000-000000000001" })).rejects.toMatchObject({
+      code: "repo_has_no_commits",
+      status: 400,
+    });
   });
 
   it("rejects a tampered ownership record and a directory swapped for a symlink", async () => {

@@ -710,7 +710,8 @@ export function createApp(options: CreateAppOptions): VgentApp {
     const id = c.req.param("id");
     const project = await projects.get(id);
     if (project == null) throw new NotFoundError(`项目不存在: ${id}`, "project_not_found");
-    return c.json({ repoPath: project.repoPath, branch: await git.branch(project.repoPath) });
+    const [branch, hasCommits] = await Promise.all([git.branch(project.repoPath), git.hasCommits(project.repoPath)]);
+    return c.json({ repoPath: project.repoPath, branch, hasCommits });
   });
 
   // --- changes ----------------------------------------------------------

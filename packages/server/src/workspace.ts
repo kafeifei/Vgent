@@ -27,7 +27,7 @@ import { createReadStream } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ConflictError, GitError, GitUnavailableError, NotFoundError } from "./errors.js";
+import { BadRequestError, ConflictError, GitError, GitUnavailableError, NotFoundError } from "./errors.js";
 import { literalPathspec } from "./git.js";
 import { writeJsonAtomic } from "./store/atomic-file.js";
 import type { Project, ThreadRecord, ThreadWorkspace } from "./types.js";
@@ -210,9 +210,7 @@ export interface CreateWorktreeOptions {
 /**
  * A fresh worktree on a new `vgent/<id8>` branch at the project's HEAD. The
  * project's own checkout is never touched — `git worktree add` does not switch
- * branches in it. A repo with no commits yet gets an empty-tree commit as the
- * base, reachable only through the task's branch and anchor ref: the project's
- * unborn branch stays unborn, and the task's diff is measured against nothing.
+ * branches in it.
  */
 export async function createWorktree(options: CreateWorktreeOptions): Promise<ThreadWorkspace> {
   const { dataDir, project, threadId } = options;
@@ -223,8 +221,7 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<Th
   try {
     baseCommit = (await git(project.repoPath, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])).trim();
   } catch {
-    const emptyTree = (await git(project.repoPath, ["hash-object", "-w", "-t", "tree", "/dev/null"])).trim();
-    baseCommit = await commitTree(project.repoPath, emptyTree, [], `Vgent 任务 ${threadId} 的空仓库基线`);
+    throw new BadRequestError("仓库还没有任何提交，无法创建独立 worktree。请先提交一次，或使用主工作区。", "repo_has_no_commits");
   }
 
   if (await exists(workspacePath)) throw new ConflictError("工作目录已存在，未覆盖任何文件", "workspace_exists");

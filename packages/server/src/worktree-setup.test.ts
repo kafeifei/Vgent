@@ -352,7 +352,8 @@ describe.skipIf(!hasGit)("deferred worktree creation", () => {
   });
 
   it("keeps creation failures and refuses turns, including after restart", async () => {
-    const repo = await gitRepo();
+    const repo = await tempDir();
+    await execFileAsync("git", ["init", "-q"], { cwd: repo });
     const dir = await tempDir();
     const app = makeApp(dir);
     const project = (await (await postJson(app, "/api/projects", { repoPath: repo })).json()) as { id: string };
@@ -360,8 +361,6 @@ describe.skipIf(!hasGit)("deferred worktree creation", () => {
       projectId: project.id, workspace: "worktree", deferWorkspace: true,
     })).json()) as ThreadRecord;
     expect(created.workspaceState).toBe("creating");
-    // Occupy the task's worktree path so the deferred creation fails.
-    await mkdir(join(dir, "worktrees", created.id), { recursive: true });
     const send = () => postJson(app, `/api/chat/${created.id}`, {
       messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "开工" }] }],
     });
@@ -369,7 +368,7 @@ describe.skipIf(!hasGit)("deferred worktree creation", () => {
     expect(refused.status).toBe(409);
     const failed = await getThread(app, created.id);
     expect(failed.workspaceState).toBe("failed");
-    expect(failed.error).toContain("已存在");
+    expect(failed.error).toContain("提交");
     // The message the worktree held back stays on the task and names it, as Cursor keeps it above the failure.
     expect(failed.messages.map((message) => message.id)).toEqual(["m1"]);
     expect(failed.title).toBe("开工");

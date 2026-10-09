@@ -46,8 +46,8 @@ const MAX_ROWS = 12;
  * The composer, shared by the thread view and the empty state.
  *
  * Inside the box: 「+」 (pick files to attach — pasting and dropping them works
- * too), the 模式 chip (only when the mode is not the default Agent), 运行模式
- * (global, 询问 / 自动改文件 / 全自动), 模型, and 发送 / 停止. 推理强度, 上下文 and Fast are rows of the 模型 menu rather than chips
+ * too), the 模式 chip (only when the mode is not the default Agent), 权限
+ * (global: allow-reads / allow-edits / allow-all), 模型, and 发送 / 停止. 推理强度, 上下文 and Fast are rows of the 模型 menu rather than chips
  * of their own — one control for「跑什么、怎么跑」. 模式 itself is switched from the `/` menu or with ⇧Tab,
  * the way Cursor does it; `/` is also where the caller's own commands show up. Under the box, `ComposerStatusBar` carries
  * the task's ground — 分支, 运行位置, 审查 pill, and the context ring — because
@@ -609,10 +609,15 @@ export function Composer({
               </button>
             </span>
           )}
-          {/* 运行模式, global: hidden for an engine that cannot ask, which the
-              notice above the box covers instead of a chip that would do nothing. */}
-          {runMode != null && onPickRunMode != null && descriptor?.capabilities.approvals !== false && (
-            <RunModePicker mode={runMode} onPick={onPickRunMode} changesApplyNextTurn={live} />
+          {/* 权限, global. An engine that cannot ask shows `allow-all` with the
+              other two rows disabled, the way the original pill did. */}
+          {runMode != null && onPickRunMode != null && (
+            <RunModePicker
+              mode={runMode}
+              onPick={onPickRunMode}
+              changesApplyNextTurn={live}
+              lockedBy={descriptor != null && !descriptor.capabilities.approvals ? descriptor.label : undefined}
+            />
           )}
           <ModelPicker
             engines={engines}

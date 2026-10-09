@@ -41,7 +41,7 @@ jobs:
       - run: pnpm --filter @vgent/web build
 
   # The desktop shell's own tests. Tauri's build script insists that the bundled
-  # Node and the resource folders exist; the tests only need a Node to run
+  # workbench folder exists; the tests only need a Node to run
   # stand-in scripts, so the runner's official one takes the place of the one
   # `scripts/prepare-desktop.mjs` fetches. `--include-ignored` runs the tests that
   # spawn that Node — without it they are reported as ignored, never as passed.
@@ -55,12 +55,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Stand in for the bundled sidecar
+      - name: Stand in for the bundled workbench
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
-          mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/resources/server apps/desktop/src-tauri/resources/web
-          echo '{}' > apps/desktop/src-tauri/resources/bootstrap.json
-          touch apps/desktop/src-tauri/resources/workbench.tar.gz
+          mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/resources/workbench
           cp "$(node -p process.execPath)" "apps/desktop/src-tauri/binaries/vgent-node-${triple}"
 
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --include-ignored

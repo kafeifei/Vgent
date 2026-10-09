@@ -25,8 +25,7 @@
     ],
     "category": "DeveloperTool",
     "resources": {
-      "resources/bootstrap.json": "bootstrap.json",
-      "resources/workbench.tar.gz": "workbench.tar.gz"
+      "resources/workbench/": "workbench/"
     },
     "icon": [
       "icons/32x32.png",

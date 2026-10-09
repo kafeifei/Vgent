@@ -123,35 +123,19 @@ fn ask_to_quit(app: &tauri::AppHandle, sessions: &[unfinished::OpenSession]) -> 
     matches!(result, MessageDialogResult::Custom(label) if label == "退出")
 }
 
-/// Where the bundled runtime and resources live. A dev run has no `.app`, so it
-/// reads the same tree `scripts/prepare-desktop.mjs` just wrote.
-struct Bundle {
-    node: PathBuf,
-    script: PathBuf,
-    web_dist: PathBuf,
-}
-
-fn locate_bundle(app: &tauri::AppHandle) -> Result<Bundle, String> {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+/// The workbench this launch runs: Node, `server/`, `web/` and the bundled pnpm
+/// under one root. A dev run has no `.app`, so it uses the tree
+/// `scripts/prepare-desktop.mjs` just wrote; an App runs its own private clone.
+fn locate_workbench(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if tauri::is_dev() {
-        return Ok(Bundle {
-            node: manifest.join(format!(
-                "binaries/vgent-node-{}-apple-darwin",
-                std::env::consts::ARCH
-            )),
-            script: manifest.join("resources/server/dist/main.js"),
-            web_dist: manifest.join("resources/web"),
-        });
+        return Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/workbench"));
     }
-    let manifest = runtime::manifest(app)?;
-    let state = app.state::<runtime::RuntimeState>();
-    let archive = app.path().resource_dir().map_err(|e| e.to_string())?.join("workbench.tar.gz");
-    let root = runtime::install(&manifest, &data_dir()?, &state, &archive)?;
-    Ok(Bundle {
-        node: root.join("node"),
-        script: root.join("server/dist/main.js"),
-        web_dist: root.join("web"),
-    })
+    let workbench = app
+        .path()
+        .resource_dir()
+        .map_err(|e| format!("找不到应用资源目录：{e}"))?
+        .join("workbench");
+    Ok(runtime::snapshot(&workbench, &data_dir()?))
 }
 
 /// Mirrors `resolveDataDir` in `packages/server/src/paths.ts`: the shell has to
@@ -228,15 +212,15 @@ fn runtime_status(
         .status
         .lock()
         .map(|s| s.clone())
-        .map_err(|_| "无法读取安装状态".into())
+        .map_err(|_| "无法读取启动状态".into())
 }
 #[tauri::command]
 fn runtime_retry(app: tauri::AppHandle) {
     start_runtime(&app);
 }
 
-/// Installation and Node startup happen away from the native UI thread. Retry is
-/// local-only, and an atomic guard prevents overlapping installers/backends.
+/// Node startup happens away from the native UI thread. Retry is local-only, and
+/// an atomic guard prevents overlapping backends.
 fn start_runtime(app: &tauri::AppHandle) {
     let state = app.state::<runtime::RuntimeState>().inner().clone();
     let lifecycle = app.state::<Lifecycle>().inner().clone();
@@ -255,17 +239,18 @@ fn start_runtime(app: &tauri::AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         let result = (|| -> Result<(), String> {
-            let bundle = locate_bundle(&app)?;
+            let root = locate_workbench(&app)?;
             if state.cancelled.load(Ordering::SeqCst) {
                 return Err("启动已取消。".into());
             }
-            state.update("starting", "正在启动工作台…", 0, 0);
+            state.update("starting", "正在启动工作台…");
+            let data = data_dir()?;
             let mut slot = lifecycle.backend.lock().map_err(|_| "无法记录服务进程")?;
             let (mut backend, ready) = Backend::spawn_tracked(
-                &bundle.node,
-                &bundle.script,
-                &bundle.web_dist,
-                &data_dir()?,
+                &root.join("node"),
+                &root.join("server/dist/main.js"),
+                &root.join("web"),
+                &data,
                 Some(&state),
             )
             .map_err(|e| e.message().to_string())?;
@@ -287,7 +272,10 @@ fn start_runtime(app: &tauri::AppHandle) {
                 .ok_or("工作台窗口不存在")?
                 .navigate(location)
                 .map_err(|e| e.to_string())?;
-            state.update("ready", "运行环境已就绪", 0, 0);
+            state.update("ready", "工作台已就绪");
+            // The server now holds the data directory's lock: no other Vgent
+            // server can be running from an earlier launch's copy.
+            thread::spawn(move || runtime::prune(&data, &root));
             let app_handle = app.clone();
             let lifecycle = lifecycle.clone();
             thread::spawn(move || loop {
@@ -332,7 +320,7 @@ fn start_runtime(app: &tauri::AppHandle) {
             // Startup failure is retryable, unlike normal application shutdown.
             lifecycle.stopped.store(false, Ordering::SeqCst);
             *lifecycle.connection.lock().unwrap() = None;
-            state.update("error", &error, 0, 0);
+            state.update("error", &error);
         }
         state.busy.store(false, Ordering::SeqCst);
     });

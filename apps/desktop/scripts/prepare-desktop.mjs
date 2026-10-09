@@ -1,7 +1,8 @@
 /**
- * Fills `src-tauri/binaries` and `src-tauri/resources` with the downloadable runtime: the official standalone Node runtime (never a
- * Homebrew-linked one), a self-contained `@vgent/server` tree, and the built web
- * app. Runs from `apps/desktop` as tauri's `beforeBuildCommand`.
+ * Assembles `src-tauri/resources/workbench`, the tree the App carries as is: the
+ * official standalone Node runtime (never a Homebrew-linked one), a
+ * self-contained `@vgent/server` tree, the built web app and pnpm. Runs from
+ * `apps/desktop` as tauri's `beforeBuildCommand`.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,9 +21,11 @@ const targets = {
   x64: { triple: "x86_64-apple-darwin", checksum: "58e99022c2ff89395576cc7fd4d98cea24bb68081475d5f88b801ee8729fb026" },
 };
 
+/** Holds the same Node for the shell's own tests, which run without a workbench. */
 const binariesDir = join(desktopRoot, "src-tauri", "binaries");
-const serverDir = join(desktopRoot, "src-tauri", "resources", "server");
-const webDir = join(desktopRoot, "src-tauri", "resources", "web");
+const workbenchDir = join(desktopRoot, "src-tauri", "resources", "workbench");
+const serverDir = join(workbenchDir, "server");
+const webDir = join(workbenchDir, "web");
 
 const run = (command, args, cwd = repoRoot) => execFileSync(command, args, { cwd, stdio: "inherit" });
 
@@ -118,6 +121,9 @@ export async function prepareDesktop() {
   const target = targets[process.arch];
   if (process.platform !== "darwin" || !target) throw new Error("桌面打包目前只支持 macOS arm64 / x64。");
   await mkdir(binariesDir, { recursive: true });
+  // Rebuilt from nothing every time: a file left by an older build would ship.
+  await rm(workbenchDir, { recursive: true, force: true });
+  await mkdir(workbenchDir, { recursive: true });
 
   console.log("构建工作区…");
   // The main checkout is not necessarily installed: a new workspace dependency
@@ -137,7 +143,6 @@ export async function prepareDesktop() {
   const url = await smokeTest(bundledNode);
   console.log(`内置服务自检通过（${url}）。`);
 
-  await rm(webDir, { recursive: true, force: true });
   await cp(join(repoRoot, "apps", "web", "dist"), webDir, { recursive: true });
 
   const gitSha = (() => {
@@ -151,8 +156,8 @@ export async function prepareDesktop() {
     join(serverDir, "runtime.json"),
     `${JSON.stringify({ nodeVersion, target: target.triple, archiveSha256: target.checksum, gitSha, builtAt: new Date().toISOString() }, null, 2)}\n`,
   );
-  const { createRuntimeArchive } = await import("./runtime-archive.mjs");
-  await createRuntimeArchive({ desktopRoot, repoRoot, bundledNode, serverDir, webDir, gitSha, target: target.triple });
+  const { finishWorkbench } = await import("./workbench.mjs");
+  await finishWorkbench({ desktopRoot, repoRoot, bundledNode, workbench: workbenchDir, gitSha, target: target.triple });
   console.log(`桌面资源已就绪：Node ${nodeVersion}（${target.triple}）、内置服务、Web 工作台。`);
 }
 

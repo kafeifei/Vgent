@@ -12,9 +12,9 @@ Vgent 是一个 **Web 优先**的本地 coding agent 工作台，底下可换引
 
 ### 内置工作台与可选引擎安装（2026-10-08）
 
-App 包含 Rust/Tauri 可执行文件、初始化页、签名保护下的 `bootstrap.json` 和完整的 `workbench.tar.gz`（Node、服务端、Web、pnpm）。工作台必须随安装包交付，首次打开不下载工作台。构建脚本产出两个固定提交的 companion archive：Node + standalone server + Web 工作台，以及独立的 Codex vendor tree；全部 Mach-O 在归档前以同一 Developer ID 签名。可选 Codex 资产按 Codex 版本发布在 `codex-runtime-<版本>` Release（2026-10-08 前按应用提交发在 `runtime-<gitSha>`，debug 包本地安装不发 Release，清单指向的 tag 不存在，首次用 Codex 就 404）：打包脚本先查该 Release 有没有本架构的资产和 `SHA256SUMS.txt`，有就把已发布的大小和 SHA-256 写进清单并跳过本地打包，没有才打包并由 `pnpm desktop:publish-codex` 上传（已发布的资产不会被不同字节覆盖，只能重新打包复用）。清单（schema 2）固定 HTTPS URL、架构、Codex 版本、SHA-256 和大小，`gitSha` 只记录写清单的那次构建，不使用 latest 指针。
+App 包含 Rust/Tauri 可执行文件、初始化页和不压缩的完整工作台目录 `Resources/workbench/`（Node、服务端、Web、pnpm），受 App 签名封存。工作台必须随安装包交付，打开时不下载、不解压。构建脚本产出工作台目录和独立的 Codex vendor archive；全部 Mach-O 在打包前以同一 Developer ID 签名。可选 Codex 资产按 Codex 版本发布在 `codex-runtime-<版本>` Release（2026-10-08 前按应用提交发在 `runtime-<gitSha>`，debug 包本地安装不发 Release，清单指向的 tag 不存在，首次用 Codex 就 404）：打包脚本先查该 Release 有没有本架构的资产和 `SHA256SUMS.txt`，有就把已发布的大小和 SHA-256 写进清单并跳过本地打包，没有才打包并由 `pnpm desktop:publish-codex` 上传（已发布的资产不会被不同字节覆盖，只能重新打包复用）。清单（schema 2）固定 HTTPS URL、架构、Codex 版本、SHA-256 和大小，`gitSha` 只记录写清单的那次构建，不使用 latest 指针。
 
-Rust 在后台线程安装工作台环境到 `<dataDir>/desktop-runtime/<target>-<sha256>`，不阻塞窗口；直接读取 App 内的压缩工作台，使用系统 shasum / tar 校验和解压，全程不联网；校验和解压期间退出会终止并回收子进程。大小、摘要和 Node 签名通过后才原子发布目录，完成标记与启动文件同时存在才算缓存命中。安装命令仅授权本地初始化页面；HTTP 工作台沿用原有 capability，不获得安装 IPC。
+每次启动，Rust 在后台线程用 APFS `clonefile` 把包内工作台克隆到 `<dataDir>/desktop-runtime/<pid>-<时间>` 并从副本启动服务：一次系统调用，与 App 共享磁盘块，不阻塞窗口。运行中的进程只通过这份副本解析路径，覆盖安装 Vgent.app 不会让旧实例懒加载到新包的模块、Codex 清单或 pnpm；没有缓存命中与否的判断。服务取得数据目录锁、握手完成后删除其它副本（含旧版解压缓存）。数据目录不能克隆时直接从应用包运行，只失去与后续覆盖安装的隔离。状态查询与重试命令仅授权本地初始化页面；HTTP 工作台沿用原有 capability，不获得这些 IPC。
 
 服务端首次使用原生 Codex 时按 `server/codex-runtime.json` 将签名的 vendor tree 安装到 `<dataDir>/native-codex/<sha256>`。同一进程并发请求共享安装，失败清理临时目录并允许重试，完整缓存离线复用；启动 native binary 保留进程组退出清理。源码与 CLI 使用 npm 依赖的原有路径。新旧环境按摘要隔离，不替换运行中的旧版本；旧缓存暂不自动删除。
 

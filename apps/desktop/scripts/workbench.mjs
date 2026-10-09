@@ -1,19 +1,16 @@
-// Bundle the complete workbench archive; only optional engines download separately.
+// Completes the workbench tree the App carries uncompressed; only optional engines download separately.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { codexAssetName, codexAssetUrl, codexReleaseTag, lookupPublishedCodex } from "./codex-release.mjs";
 
-export async function createRuntimeArchive({ desktopRoot, repoRoot, bundledNode, serverDir, webDir, gitSha, target }) {
+export async function finishWorkbench({ desktopRoot, repoRoot, bundledNode, workbench: tree, gitSha, target }) {
   const config = JSON.parse(await readFile(join(desktopRoot, "src-tauri/tauri.conf.json"), "utf8"));
   const output = join(desktopRoot, ".local/runtime");
-  const tree = join(output, "tree");
-  await rm(tree, { recursive: true, force: true });
-  await mkdir(tree, { recursive: true });
+  await rm(output, { recursive: true, force: true });
+  await mkdir(output, { recursive: true });
   await copyFile(bundledNode, join(tree, "node"));
-  await cp(serverDir, join(tree, "server"), { recursive: true });
-  await cp(webDir, join(tree, "web"), { recursive: true });
   const run = (command, args) => execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" });
   const magic = new Set(["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"]);
   async function sign(directory) {
@@ -88,17 +85,5 @@ export async function createRuntimeArchive({ desktopRoot, repoRoot, bundledNode,
     target, version: codexVersion, sha256: codexManifest.sha256, size: codexManifest.size, url: codexManifest.url, published: published != null,
   }, null, 2) + "\n");
   await rm(codexPackage, { recursive: true, force: true });
-  const name = `Vgent-runtime-${target}-${gitSha}.tar.gz`;
-  const archive = join(output, name);
-  run("/usr/bin/tar", ["-czf", archive, "-C", tree, "node", "server", "web", "bin", "tools"]);
-  await copyFile(archive, join(desktopRoot, "src-tauri/resources/workbench.tar.gz"));
-  const bytes = await readFile(archive);
-  const manifest = {
-    schema: 1, gitSha, target, version: config.version,
-    sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
-    url: `https://github.com/kafeifei/Vgent/releases/download/runtime-${gitSha}/${name}`,
-  };
-  await writeFile(join(desktopRoot, "src-tauri/resources/bootstrap.json"), JSON.stringify(manifest, null, 2) + "\n");
-  await writeFile(join(output, "bootstrap.json"), JSON.stringify(manifest, null, 2) + "\n");
-  console.log(`内置工作台：${archive}。`);
+  console.log(`内置工作台：${tree}（${gitSha?.slice(0, 7) ?? "未知提交"}）。`);
 }

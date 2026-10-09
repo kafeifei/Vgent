@@ -175,7 +175,7 @@ Cursor 3 Agents Window 式具体指：
 ### 交互
 
 - 审批：就地出现在工具卡片上（允许 / 拒绝 / 本任务内一直允许），右栏队列同步；`useChat` 的 `addToolApprovalResponse` + `sendAutomaticallyWhen`。
-- 权限：composer 里模型选择器左边的 chip（`features/composer/RunModePicker.tsx`），显示 harness 标志本名 allow-reads / allow-edits / allow-all（2026-09-17 任务头 pill 的叫法，和 CLI `--permission` 一致），`PUT /api/settings { runMode }` 写全局设置，快照推回来 chip 跟着变；不支持审批的引擎（Codex）chip 定在 allow-all，另外两行置灰并写「Codex 只支持 allow-all」，框上方那行「不支持审批，这个任务会全自动运行」照旧。回合开始时才读运行模式，所以运行中切的下一回合生效。
+- 权限：composer 里模型选择器左边的 chip（`features/composer/RunModePicker.tsx`），显示 allow-reads / allow-edits / yolo（2026-09-17 原型 `docs/prototype` 里任务头胶囊的叫法；id 仍是 harness 标志 allow-all，和 CLI `--permission` 一致），`PUT /api/settings { runMode }` 写全局设置，快照推回来 chip 跟着变；不支持审批的引擎 chip 定在 yolo，另外两行置灰并写「<引擎> 只支持 yolo」（Codex 接上原生审批后已不触发），框上方那行「不支持审批，这个任务会全自动运行」照旧。回合开始时才读运行模式，所以运行中切的下一回合生效。
 - 提问（`askUserQuestions`）：就地表单，支持选项和自由输入。
 - 运行中可插话（steering）、可停止、可切权限模式。
 - 键盘优先：`⌘K` 命令面板（切任务、切引擎、切模型、/compact、新任务），`⌘N` 新任务，`⌘J` 收起右栏。

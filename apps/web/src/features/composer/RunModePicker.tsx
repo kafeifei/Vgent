@@ -3,18 +3,21 @@ import { PopItem, PopTitle, Popover } from "@/components/Popover";
 import type { PermissionMode } from "@/lib/types";
 
 /**
- * 权限模式, by the harness flag's own name — what the task header's 权限 pill
- * showed from the first build on (9 月 17 日), and what the CLI's `--permission`
- * takes. Global, not per task (docs/product.md), so the chip writes the setting
- * and every task reads it at its next turn.
+ * 权限模式, named the way the 9 月 17 日 prototype's 权限 pill named them:
+ * `allow-reads` / `allow-edits` / `yolo`. The ids are the harness flags (and the
+ * CLI's `--permission`), so the last one is `allow-all` underneath and `yolo`
+ * on screen. Global, not per task (docs/product.md), so the chip writes the
+ * setting and every task reads it at its next turn.
  */
-export const RUN_MODES: ReadonlyArray<{ id: PermissionMode; hint: string }> = [
-  { id: "allow-reads", hint: "读文件不问，改文件和跑命令先问" },
-  { id: "allow-edits", hint: "改文件不问，跑命令先问" },
-  { id: "allow-all", hint: "都不问" },
+export const RUN_MODES: ReadonlyArray<{ id: PermissionMode; label: string; hint: string }> = [
+  { id: "allow-reads", label: "allow-reads", hint: "读文件不问，改文件和跑命令先问" },
+  { id: "allow-edits", label: "allow-edits", hint: "改文件不问，跑命令先问" },
+  { id: "allow-all", label: "yolo", hint: "都不问" },
 ];
 
-const hintOf = (mode: PermissionMode): string => RUN_MODES.find((entry) => entry.id === mode)?.hint ?? mode;
+const entryOf = (mode: PermissionMode) => RUN_MODES.find((entry) => entry.id === mode);
+const hintOf = (mode: PermissionMode): string => entryOf(mode)?.hint ?? mode;
+export const runModeLabel = (mode: PermissionMode): string => entryOf(mode)?.label ?? mode;
 
 /**
  * The composer's 权限 chip, beside 模型. It was a pill on the task header until
@@ -46,11 +49,11 @@ export function RunModePicker({
       trigger={(props) => (
         <button
           type="button"
-          title={lockedBy != null ? `权限：${lockedBy} 只支持 allow-all` : `权限：${hintOf(shown)}${changesApplyNextTurn ? "（下一回合生效）" : ""}`}
+          title={lockedBy != null ? `权限：${lockedBy} 只支持 yolo` : `权限：${hintOf(shown)}${changesApplyNextTurn ? "（下一回合生效）" : ""}`}
           {...props}
           className="touch-target inline-flex h-7 min-w-0 flex-none items-center gap-3xs rounded-full px-xs text-fg-muted text-sm hover:bg-bg-hover hover:text-fg"
         >
-          <span className="truncate font-mono text-code">{shown}</span>
+          <span className="truncate font-mono text-code">{runModeLabel(shown)}</span>
           <ChevronDown className="size-sm flex-none text-fg-faint" />
         </button>
       )}
@@ -67,13 +70,13 @@ export function RunModePicker({
                 checked={entry.id === shown}
                 disabled={locked}
                 title={entry.hint}
-                {...(locked ? { hint: `${lockedBy} 只支持 allow-all` } : {})}
+                {...(locked ? { hint: `${lockedBy} 只支持 yolo` } : {})}
                 onClick={() => {
                   if (entry.id !== mode) onPick(entry.id);
                   close();
                 }}
               >
-                <span className="font-mono">{entry.id}</span>
+                <span className="font-mono">{entry.label}</span>
               </PopItem>
             );
           })}

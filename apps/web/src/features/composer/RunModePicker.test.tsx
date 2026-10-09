@@ -1,10 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RUN_MODES, RunModePicker } from "./RunModePicker";
+import { RUN_MODES, RunModePicker, runModeLabel } from "./RunModePicker";
 
 describe("RunModePicker", () => {
-  it("names the three modes by the harness flag, as the original 权限 pill and the CLI do", () => {
+  it("keeps the harness flags as ids and the prototype's names on screen: the last one is yolo", () => {
     expect(RUN_MODES.map((entry) => entry.id)).toEqual(["allow-reads", "allow-edits", "allow-all"]);
+    expect(RUN_MODES.map((entry) => entry.label)).toEqual(["allow-reads", "allow-edits", "yolo"]);
+    expect(runModeLabel("allow-all")).toBe("yolo");
   });
 
   it("is a chip that shows the current mode and says when a change takes effect", () => {
@@ -16,8 +18,8 @@ describe("RunModePicker", () => {
 
   it("shows allow-all for an engine that cannot ask, and says which engine locks it", () => {
     const html = renderToStaticMarkup(<RunModePicker mode="allow-reads" onPick={() => {}} lockedBy="Codex" />);
-    expect(html).toContain(">allow-all<");
+    expect(html).toContain(">yolo<");
     expect(html).not.toContain(">allow-reads<");
-    expect(html).toContain("Codex 只支持 allow-all");
+    expect(html).toContain("Codex 只支持 yolo");
   });
 });

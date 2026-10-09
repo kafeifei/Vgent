@@ -3,16 +3,17 @@ import { PopItem, PopTitle, Popover } from "@/components/Popover";
 import type { PermissionMode } from "@/lib/types";
 
 /**
- * 权限模式, named the way the 9 月 17 日 prototype's 权限 pill named them:
- * `allow-reads` / `allow-edits` / `yolo`. The ids are the harness flags (and the
- * CLI's `--permission`), so the last one is `allow-all` underneath and `yolo`
- * on screen. Global, not per task (docs/product.md), so the chip writes the
- * setting and every task reads it at its next turn.
+ * 权限模式, named and ordered the way freecode (Koma-next) named them after the
+ * Codex desktop app's permissions dropdown — the naming the user worked with
+ * before Vgent: 请求批准 / 逐项批准 / 完全访问, each with its one-line
+ * description. The ids stay the harness flags (and the CLI's `--permission`).
+ * Global, not per task (docs/product.md), so the chip writes the setting and
+ * every task reads it at its next turn.
  */
 export const RUN_MODES: ReadonlyArray<{ id: PermissionMode; label: string; hint: string }> = [
-  { id: "allow-reads", label: "allow-reads", hint: "读文件不问，改文件和跑命令先问" },
-  { id: "allow-edits", label: "allow-edits", hint: "改文件不问，跑命令先问" },
-  { id: "allow-all", label: "yolo", hint: "都不问" },
+  { id: "allow-edits", label: "请求批准", hint: "编辑工作目录外文件和运行命令时询问" },
+  { id: "allow-reads", label: "逐项批准", hint: "每次写文件和运行命令都询问" },
+  { id: "allow-all", label: "完全访问", hint: "可不受限制地访问互联网和你电脑上的任何文件" },
 ];
 
 const entryOf = (mode: PermissionMode) => RUN_MODES.find((entry) => entry.id === mode);
@@ -49,11 +50,11 @@ export function RunModePicker({
       trigger={(props) => (
         <button
           type="button"
-          title={lockedBy != null ? `权限：${lockedBy} 只支持 yolo` : `权限：${hintOf(shown)}${changesApplyNextTurn ? "（下一回合生效）" : ""}`}
+          title={lockedBy != null ? `权限：${lockedBy} 只支持完全访问` : `权限：${hintOf(shown)}${changesApplyNextTurn ? "（下一回合生效）" : ""}`}
           {...props}
           className="touch-target inline-flex h-7 min-w-0 flex-none items-center gap-3xs rounded-full px-xs text-fg-muted text-sm hover:bg-bg-hover hover:text-fg"
         >
-          <span className="truncate font-mono text-code">{runModeLabel(shown)}</span>
+          <span className="truncate">{runModeLabel(shown)}</span>
           <ChevronDown className="size-sm flex-none text-fg-faint" />
         </button>
       )}
@@ -69,14 +70,14 @@ export function RunModePicker({
                 role="menuitemradio"
                 checked={entry.id === shown}
                 disabled={locked}
-                title={entry.hint}
-                {...(locked ? { hint: `${lockedBy} 只支持 yolo` } : {})}
+                {...(locked ? { hint: `${lockedBy} 只支持完全访问` } : {})}
                 onClick={() => {
                   if (entry.id !== mode) onPick(entry.id);
                   close();
                 }}
               >
-                <span className="font-mono">{entry.label}</span>
+                <span className="block truncate">{entry.label}</span>
+                <span className="block truncate text-2xs text-fg-faint">{entry.hint}</span>
               </PopItem>
             );
           })}

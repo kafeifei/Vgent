@@ -1,8 +1,13 @@
 //! The signed App carries the complete workbench uncompressed in
-//! `Resources/workbench`. Each launch runs a private APFS clone of it: the clone
-//! shares the bundle's blocks and takes a single syscall, and replacing Vgent.app
-//! while an old instance still runs never hands that instance the new build's
-//! files through the paths it already resolved.
+//! `Resources/workbench`. A build runs from its own APFS clone of it, made by the
+//! first launch of that build and reused afterwards: replacing Vgent.app while an
+//! old instance still runs never hands that instance the new build's files
+//! through the paths it already resolved.
+//!
+//! macOS checks every new executable file on its first run and remembers the
+//! result per file, not per content; for Node that costs about 1.4 s. So a clone
+//! is made once per build, and its `node` is a hard link to one file shared by
+//! every build whose Node is the same (`nodeKey` in `server/runtime.json`).
 use serde::Serialize;
 use std::{
     ffi::CString,
@@ -13,7 +18,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Serialize)]
@@ -80,53 +84,122 @@ fn snapshots(data: &Path) -> PathBuf {
     data.join("desktop-runtime")
 }
 
-/// This launch's private copy of `workbench`. When the data directory cannot
-/// clone it (another volume, a non-APFS disk, a translocated App) the launch
-/// runs from the bundle itself and only loses isolation from a later reinstall.
+/// The workbench this launch runs. When the data directory cannot clone it
+/// (another volume, a non-APFS disk, a translocated App) the launch runs from the
+/// bundle itself and only loses isolation from a later reinstall.
 pub fn snapshot(workbench: &Path, data: &Path) -> PathBuf {
-    clone(workbench, data).unwrap_or_else(|error| {
-        eprintln!("[desktop] 无法为本次启动克隆工作台（{error}），直接从应用包运行。");
+    prepare(workbench, data).unwrap_or_else(|error| {
+        eprintln!("[desktop] 无法为这个版本克隆工作台（{error}），直接从应用包运行。");
         workbench.to_path_buf()
     })
 }
 
-fn clone(workbench: &Path, data: &Path) -> Result<PathBuf, String> {
+fn prepare(workbench: &Path, data: &Path) -> Result<PathBuf, String> {
     let parent = snapshots(data);
-    fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let target = parent.join(format!("{}-{stamp}", std::process::id()));
-    let source = CString::new(workbench.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let destination = CString::new(target.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    if unsafe { libc::clonefile(source.as_ptr(), destination.as_ptr(), 0) } != 0 {
-        let error = std::io::Error::last_os_error();
-        let _ = fs::remove_dir_all(&target);
-        return Err(error.to_string());
+    let build = parent.join(format!("build-{}", build_key(workbench)?));
+    // Published by a rename below, so a directory under this name is complete.
+    if build.is_dir() {
+        return Ok(build);
     }
-    Ok(target)
+    fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+    let staging = parent.join(format!(".staging-{}", std::process::id()));
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+    }
+    let result = clone(workbench, &staging)
+        .and_then(|()| match node_key(workbench) {
+            Some(key) => share_node(&staging.join("node"), &parent.join(format!("node-{key}"))),
+            None => Ok(()),
+        })
+        .and_then(|()| fs::rename(&staging, &build).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result.map(|()| build)
 }
 
-/// Removes every other launch's copy, older Vgent's extracted caches included.
-/// Called only once this launch's server holds the data directory's lock, so no
-/// other Vgent server can still be running from any of them.
-pub fn prune(data: &Path, keep: &Path) {
-    let Ok(entries) = fs::read_dir(snapshots(data)) else {
+/// Names the bundle's exact content. The App's seal lists a hash of every
+/// resource, so any change to the workbench (a re-signed binary included) gives
+/// a new key; `runtime.json` names the build where there is no seal (dev trees).
+fn build_key(workbench: &Path) -> Result<String, String> {
+    let runtime = fs::read(workbench.join("server/runtime.json"))
+        .map_err(|e| format!("无法读取工作台版本信息：{e}"))?;
+    let seal = workbench
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|contents| fs::read(contents.join("_CodeSignature/CodeResources")).ok())
+        .unwrap_or_default();
+    // FNV-1a: a stable name, not a security boundary.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [&runtime[..], &seal[..]] {
+        for byte in part.iter().chain([&0xff]) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+fn node_key(root: &Path) -> Option<String> {
+    let runtime: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("server/runtime.json")).ok()?).ok()?;
+    let key = runtime["nodeKey"].as_str()?;
+    (!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)))
+        .then(|| key.to_string())
+}
+
+/// Points the clone's `node` at the one file every build with this Node runs.
+fn share_node(node: &Path, shared: &Path) -> Result<(), String> {
+    match fs::hard_link(node, shared) {
+        // The first build with this Node: its own copy becomes the shared file.
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    fs::remove_file(node).map_err(|e| e.to_string())?;
+    fs::hard_link(shared, node).map_err(|e| e.to_string())
+}
+
+fn clone(source: &Path, target: &Path) -> Result<(), String> {
+    let source = CString::new(source.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let target = CString::new(target.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    if unsafe { libc::clonefile(source.as_ptr(), target.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
+}
+
+/// Removes every other build's clone and Node, older Vgent's extracted caches
+/// included. Called only once this launch's server holds the data directory's
+/// lock, so no other Vgent server can still be running from any of them. Each
+/// entry is renamed away first: one interrupted halfway never keeps a build's name.
+pub fn prune(data: &Path, root: &Path) {
+    let parent = snapshots(data);
+    let node = node_key(root).map(|key| parent.join(format!("node-{key}")));
+    let Ok(entries) = fs::read_dir(&parent) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path != keep {
-            let _ = fs::remove_dir_all(&path);
+    // Listed up front: renaming while reading could hand back the new names.
+    let entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    for (index, path) in entries.into_iter().enumerate() {
+        if path == root || Some(&path) == node.as_ref() {
+            continue;
         }
+        let doomed = parent.join(format!(".removing-{}-{index}", std::process::id()));
+        if fs::rename(&path, &doomed).is_err() {
+            continue;
+        }
+        let _ = match fs::symlink_metadata(&doomed) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&doomed),
+            _ => fs::remove_file(&doomed),
+        };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::Command;
 
     fn scratch(name: &str) -> PathBuf {
@@ -134,6 +207,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A signed App's layout: the workbench under `Contents/Resources`, its seal beside it.
+    fn bundle(app: &Path, build: &str, node_key: &str) -> PathBuf {
+        let workbench = app.join("Contents/Resources/workbench");
+        fs::create_dir_all(workbench.join("server/dist")).unwrap();
+        fs::create_dir_all(app.join("Contents/_CodeSignature")).unwrap();
+        fs::write(app.join("Contents/_CodeSignature/CodeResources"), format!("seal of {build}")).unwrap();
+        fs::write(workbench.join("node"), format!("node of {build}")).unwrap();
+        fs::set_permissions(workbench.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(workbench.join("server/dist/main.js"), format!("server of {build}")).unwrap();
+        fs::write(
+            workbench.join("server/runtime.json"),
+            format!(r#"{{"gitSha":"{build}","nodeKey":"{node_key}"}}"#),
+        )
+        .unwrap();
+        workbench
     }
 
     #[test]
@@ -151,52 +241,84 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_keeps_its_own_build_after_the_bundle_is_replaced() {
-        let dir = scratch("snapshot");
-        let bundle = dir.join("Vgent.app/Contents/Resources/workbench");
-        fs::create_dir_all(bundle.join("server/dist")).unwrap();
-        fs::write(bundle.join("node"), "old node").unwrap();
-        fs::set_permissions(bundle.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(bundle.join("server/dist/main.js"), "old server").unwrap();
+    fn a_build_is_cloned_once_and_reused_by_later_launches() {
+        let dir = scratch("snapshot-reuse");
+        let workbench = bundle(&dir.join("Vgent.app"), "a", "22.0.0-x");
         let data = dir.join("data");
-        let root = snapshot(&bundle, &data);
-        assert_ne!(root, bundle);
+        let root = snapshot(&workbench, &data);
+        assert_ne!(root, workbench);
         assert!(root.starts_with(snapshots(&data)));
-        // What install-app.mjs does to a bundle in use: move it aside, put the new one in place.
-        fs::rename(dir.join("Vgent.app"), dir.join("old.app")).unwrap();
-        fs::create_dir_all(bundle.join("server/dist")).unwrap();
-        fs::write(bundle.join("server/dist/main.js"), "new server").unwrap();
-        fs::write(bundle.join("server/dist/lazy.js"), "new chunk").unwrap();
-        assert_eq!(fs::read_to_string(root.join("server/dist/main.js")).unwrap(), "old server");
-        assert!(!root.join("server/dist/lazy.js").exists());
         assert_eq!(fs::metadata(root.join("node")).unwrap().permissions().mode() & 0o777, 0o755);
+        let inode = fs::metadata(root.join("server/dist/main.js")).unwrap().ino();
+        assert_eq!(snapshot(&workbench, &data), root);
+        assert_eq!(fs::metadata(root.join("server/dist/main.js")).unwrap().ino(), inode);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_running_build_keeps_its_files_after_the_bundle_is_replaced() {
+        let dir = scratch("snapshot-replace");
+        let app = dir.join("Vgent.app");
+        let data = dir.join("data");
+        let old = snapshot(&bundle(&app, "old", "22.0.0-x"), &data);
+        // What install-app.mjs does to a bundle in use: move it aside, put the new one in place.
+        fs::rename(&app, dir.join("retired.app")).unwrap();
+        let workbench = bundle(&app, "new", "22.0.0-x");
+        fs::write(workbench.join("server/dist/lazy.js"), "new chunk").unwrap();
+        assert_eq!(fs::read_to_string(old.join("server/dist/main.js")).unwrap(), "server of old");
+        assert!(!old.join("server/dist/lazy.js").exists());
+        let new = snapshot(&workbench, &data);
+        assert_ne!(new, old);
+        assert_eq!(fs::read_to_string(new.join("server/dist/main.js")).unwrap(), "server of new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn builds_with_the_same_node_run_one_node_file() {
+        let dir = scratch("snapshot-node");
+        let data = dir.join("data");
+        let first = snapshot(&bundle(&dir.join("a.app"), "a", "22.0.0-x"), &data);
+        let second = snapshot(&bundle(&dir.join("b.app"), "b", "22.0.0-x"), &data);
+        let other = snapshot(&bundle(&dir.join("c.app"), "c", "24.0.0-y"), &data);
+        let inode = |root: &Path| fs::metadata(root.join("node")).unwrap().ino();
+        assert_ne!(first, second);
+        assert_eq!(inode(&first), inode(&second));
+        assert_eq!(inode(&first), fs::metadata(snapshots(&data).join("node-22.0.0-x")).unwrap().ino());
+        // Same Node, so the first build's file runs for the second, whatever its signature.
+        assert_eq!(fs::read_to_string(second.join("node")).unwrap(), "node of a");
+        assert_ne!(inode(&other), inode(&first));
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_data_directory_that_cannot_clone_runs_the_bundle_in_place() {
         let dir = scratch("snapshot-fallback");
-        let bundle = dir.join("workbench");
-        fs::create_dir_all(&bundle).unwrap();
+        let workbench = bundle(&dir.join("Vgent.app"), "a", "22.0.0-x");
         let data = dir.join("data");
         fs::write(&data, "not a directory").unwrap();
-        assert_eq!(snapshot(&bundle, &data), bundle);
+        assert_eq!(snapshot(&workbench, &data), workbench);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn pruning_keeps_only_this_launch() {
+    fn pruning_keeps_only_this_build_and_its_node() {
         let dir = scratch("prune");
-        let parent = snapshots(&dir);
-        for name in ["101-1", "202-2", "aarch64-apple-darwin-0123", ".install-303"] {
-            fs::create_dir_all(parent.join(name).join("server")).unwrap();
+        let data = dir.join("data");
+        let old = snapshot(&bundle(&dir.join("old.app"), "old", "20.0.0-z"), &data);
+        let root = snapshot(&bundle(&dir.join("new.app"), "new", "22.0.0-x"), &data);
+        let parent = snapshots(&data);
+        for stale in ["aarch64-apple-darwin-0123", ".staging-303", ".removing-404-0"] {
+            fs::create_dir_all(parent.join(stale).join("server")).unwrap();
         }
-        prune(&dir, &parent.join("202-2"));
-        let left: Vec<_> = fs::read_dir(&parent).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, ["202-2"]);
-        // Running from the bundle itself: every copy is stale.
-        prune(&dir, &dir.join("Vgent.app/Contents/Resources/workbench"));
-        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        prune(&data, &root);
+        let mut left: Vec<_> = fs::read_dir(&parent).unwrap().map(|e| e.unwrap().path()).collect();
+        left.sort();
+        assert_eq!(left, [root.clone(), parent.join("node-22.0.0-x")]);
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(root.join("node")).unwrap(), "node of new");
+        // Running from the bundle itself: every clone is stale, its Node file is not.
+        prune(&data, &dir.join("new.app/Contents/Resources/workbench"));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

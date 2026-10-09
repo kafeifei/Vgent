@@ -19,12 +19,12 @@ pnpm desktop:install        # 装到 /Applications/Vgent.app
 
 在干净且等于 main 的提交上构建。`prepare-desktop.mjs` 构建服务与 Web、下载并校验官方 Node、真实启动部署后的服务自检，再给全部 Mach-O 签名并产出：
 
-- `src-tauri/resources/workbench/`：Node、server、Web 与 pnpm，原样放进 App 的 `Contents/Resources/workbench/`，不含 Codex native vendor。`server/runtime.json` 记录构建提交和版本。
+- `src-tauri/resources/workbench/`：Node、server、Web 与 pnpm，原样放进 App 的 `Contents/Resources/workbench/`，不含 Codex native vendor。`server/runtime.json` 记录构建提交、版本和 `nodeKey`。
 - `.local/runtime/Vgent-codex-<target>-<version>.tar.gz`：Codex 和完整配套资源，首次用到才下载。
 
 **分发 App 前必须**将 Codex archive 上传至 GitHub `codex-runtime-<版本>` Release，资产名与清单一致；不要覆盖已发布 archive。再执行 `node apps/desktop/scripts/sign-release.mjs` 签壳、用 `xcrun notarytool ... --keychain-profile vgent-release` 公证 ZIP，并 staple / spctl 验证。原生 Codex 可在设置的「下载与更新」里提前安装、查看下载进度或重试，缓存到 `~/.vgent/native-codex/`；`VGENT_DATA_DIR` 可改位置。
 
-每次启动用 APFS `clonefile` 把包内工作台克隆到 `~/.vgent/desktop-runtime/<pid>-<时间>/` 再运行：一次系统调用，约 0.1 秒，与 App 共享磁盘块。这样覆盖安装时，仍在运行的旧实例不会通过已解析的路径读到新包的文件（懒加载模块、Codex 清单、pnpm 等）。服务拿到数据目录锁之后删除其它启动留下的副本。数据目录不能克隆（不同卷、非 APFS、App Translocation）时直接从应用包运行。
+每个版本第一次启动时用 APFS `clonefile` 把包内工作台克隆到 `~/.vgent/desktop-runtime/build-<指纹>/`（一次系统调用，约 0.1 秒，与 App 共享磁盘块），之后的启动直接复用；指纹取自 App 签名封存的资源清单和 `runtime.json`。这样覆盖安装时，仍在运行的旧实例不会通过已解析的路径读到新包的文件（懒加载模块、Codex 清单、pnpm 等）。macOS 对每个新的可执行文件在第一次运行时做一次检查，并按文件记住结果（Node 约 1.4 秒），所以副本里的 `node` 硬链接到 `desktop-runtime/node-<nodeKey>`：`nodeKey` 由官方 Node 包、签名身份、签名选项和 entitlements 决定，与签名时间无关，Node 不变的新版本因此不用再等这次检查。服务拿到数据目录锁之后删除其它版本的副本和 Node。数据目录不能克隆（不同卷、非 APFS、App Translocation）时直接从应用包运行。
 
 开发模式直接从 `src-tauri/resources/workbench` 启动，不克隆。`pnpm deploy --prod --legacy --node-linker=hoisted` 生成 standalone server；构建自检使用固定 Node 真启动，确认远程控制默认关闭。
 
@@ -75,7 +75,7 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --include-ignore
 cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml --example workbench-start -- apps/desktop/src-tauri/resources/workbench /tmp/vgent-workbench-qa
 ```
 
-该工具克隆工作台、在副本上完成服务握手和关停，并清理其它副本。
+该工具克隆工作台、确认第二次启动复用同一副本、在副本上完成服务握手和关停，并清理其它副本。
 
 `backend.rs` 里四个要真起内置 Node 的测试（拉起并关停、启动失败留 stderr 尾巴、意外退出记信号、数据目录被占时立刻报「已在运行」）标了 `#[ignore]`：默认的 `cargo test` 只把它们报成 ignored，不算通过；没放好内置 Node 时加 `--include-ignored` 它们会失败，不会假装通过。只跑它们用 `-- --ignored`。CI 的 `desktop` job（`.github/workflows/ci.yml`）不跑 prepare 脚本（太重），而是把 `setup-node` 装的 Node 22 拷成 `binaries/vgent-node-<triple>`、建好空的 `resources/workbench`，再 `cargo test -- --include-ignored`。
 

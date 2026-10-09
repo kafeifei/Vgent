@@ -12,6 +12,9 @@ export async function finishWorkbench({ desktopRoot, repoRoot, bundledNode, work
   await mkdir(output, { recursive: true });
   await copyFile(bundledNode, join(tree, "node"));
   const run = (command, args) => execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" });
+  const identity = config.bundle.macOS.signingIdentity;
+  const entitlements = join(desktopRoot, "src-tauri/entitlements.plist");
+  const options = "runtime";
   const magic = new Set(["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"]);
   async function sign(directory) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -22,7 +25,7 @@ export async function finishWorkbench({ desktopRoot, repoRoot, bundledNode, work
         const bytes = Buffer.alloc(4);
         try { await file.read(bytes, 0, 4, 0); } finally { await file.close(); }
         if (magic.has(bytes.toString("hex"))) {
-          run("codesign", ["--force", "--sign", config.bundle.macOS.signingIdentity, "--options", "runtime", "--timestamp", "--entitlements", join(desktopRoot, "src-tauri/entitlements.plist"), path]);
+          run("codesign", ["--force", "--sign", identity, "--options", options, "--timestamp", "--entitlements", entitlements, path]);
           run("codesign", ["--verify", "--strict", path]);
         }
       }
@@ -48,7 +51,13 @@ export async function finishWorkbench({ desktopRoot, repoRoot, bundledNode, work
   await writeFile(join(bin, "pnpm"), '#!/bin/sh\nroot="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\nexec "$root/node" "$root/tools/package/bin/pnpm.cjs" "$@"\n', { mode: 0o755 });
   const runtimePath = join(tree, "server/runtime.json");
   const runtime = JSON.parse(await readFile(runtimePath, "utf8"));
-  await writeFile(runtimePath, JSON.stringify({ ...runtime, version: config.version, pnpmVersion }, null, 2) + "\n");
+  // Names this Node as signed above, ignoring the signature's timestamp. Builds that
+  // agree on it share one Node file at run time: macOS checks every new executable
+  // file on its first run (about 1.4 s for Node) and remembers that per file.
+  const nodeKey = `${runtime.nodeVersion}-${createHash("sha256").update(JSON.stringify({
+    archive: runtime.archiveSha256, identity, options, entitlements: await readFile(entitlements, "utf8"),
+  })).digest("hex").slice(0, 16)}`;
+  await writeFile(runtimePath, JSON.stringify({ ...runtime, version: config.version, pnpmVersion, nodeKey }, null, 2) + "\n");
   await sign(tree);
   // Native Codex is large and is not needed to open the workbench. It is
   // published separately, once per Codex version: the vendor tree only changes

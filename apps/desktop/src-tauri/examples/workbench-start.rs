@@ -1,6 +1,6 @@
 //! Headless end-to-end check of the bundled workbench. Clones it into an isolated
-//! data directory, starts the server there and stops it, without starting or
-//! stopping the installed desktop application.
+//! data directory, checks a second launch reuses that clone, starts the server
+//! there and stops it, without starting or stopping the installed desktop application.
 //! cargo run --example workbench-start -- <workbench-dir> <scratch-data-dir>
 #![allow(dead_code)]
 #[path = "../src/backend.rs"]
@@ -20,6 +20,9 @@ fn main() -> Result<(), String> {
     let root = runtime::snapshot(&workbench, &data);
     if root == workbench {
         return Err("数据目录无法克隆工作台。".into());
+    }
+    if runtime::snapshot(&workbench, &data) != root {
+        return Err("同一个版本的第二次启动没有复用克隆。".into());
     }
     let (mut backend, ready) = backend::Backend::spawn(
         &root.join("node"),

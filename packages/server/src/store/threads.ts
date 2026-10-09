@@ -236,7 +236,7 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
     }
   };
 
-  const rebuildIndex = async (): Promise<ThreadSummary[]> => {
+  const rebuildIndex = async (previous?: ThreadSummary[]): Promise<ThreadSummary[]> => {
     const entries = await readdir(dir).catch(() => [] as string[]);
     const summaries: ThreadSummary[] = [];
     for (const entry of entries) {
@@ -246,7 +246,9 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
       if (record != null) summaries.push(summarize(record));
     }
     summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    await writeJsonAtomic(indexPath, { version: 1, threads: summaries } satisfies ThreadIndexFile);
+    if (JSON.stringify(previous) !== JSON.stringify(summaries)) {
+      await writeJsonAtomic(indexPath, { version: 1, threads: summaries } satisfies ThreadIndexFile);
+    }
     return summaries;
   };
 
@@ -254,7 +256,9 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
     ready ??= (async () => {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const file = await readJsonOrQuarantine<ThreadIndexFile>(indexPath, { validate: isIndexFile, log });
-      index = file?.threads ?? (await rebuildIndex());
+      // A record and its index cannot be renamed atomically together. The
+      // records are authoritative, including a crash between those writes.
+      index = await rebuildIndex(file?.threads);
     })();
     return ready;
   };

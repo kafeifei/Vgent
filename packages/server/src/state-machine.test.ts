@@ -1131,9 +1131,9 @@ describe("后台压缩占着任务的时候", () => {
 
     const release = h.runs.claimCompaction(h.thread.id);
     await h.runs.resumeInterrupted(h.thread.id);
-    // The record can still say 压缩中 once the claim is gone, until the summary lands.
-    release();
+    // The stored marker also blocks recovery, independently of the in-memory claim.
     await h.threads.update(h.thread.id, { compaction: { startedAt: new Date().toISOString() } });
+    release();
     await h.runs.resumeInterrupted(h.thread.id);
     expect(h.engine.created).toHaveLength(0);
     let record = await h.threads.get(h.thread.id);
@@ -1334,3 +1334,61 @@ async function gitRepo(): Promise<string> {
   await execFileAsync("git", ["commit", "-q", "-m", "初始"], { cwd: repo });
   return repo;
 }
+
+describe("生命周期操作与回合共用占用", () => {
+  it("retries a restart recovery deferred by a host operation", async () => {
+    const h = await harness();
+    await h.threads.update(h.thread.id, { status: "interrupted", restartRecovery: "resume-1" });
+    const gate = deferred();
+    const held = h.runs.withIdleThread(h.thread.id, "恢复工作目录", () => gate.promise);
+    await h.runs.resumeInterrupted(h.thread.id);
+    expect(h.engine.created).toHaveLength(0);
+    gate.resolve();
+    await held;
+    await waitFor("recovery starts after the operation", () => h.engine.prompts.length === 1);
+    await slotFree(h);
+    expect(h.engine.prompts[0]).toContain(RESTART_RESUME_TEXT);
+    expect((await h.threads.get(h.thread.id))?.restartRecovery).toBeUndefined();
+  });
+
+  it("excludes starts, compaction and other operations, retaining queued input until release", async () => {
+    const h = await harness();
+    const gate = deferred();
+    const held = h.runs.withIdleThread(h.thread.id, "回收工作目录", () => gate.promise);
+    try {
+      await expect(h.runs.start(h.thread.id, [userMessage("u1", "开始")])).rejects.toMatchObject({ code: "thread_busy" });
+      await expect(h.runs.withIdleThread(h.thread.id, "收口", async () => {})).rejects.toMatchObject({ code: "thread_busy" });
+      expect(thrown(() => h.runs.claimCompaction(h.thread.id))).toMatchObject({ code: "thread_busy" });
+      await h.queue.append(h.thread.id, "操作后继续", "queue");
+      await h.runs.dispatchQueue(h.thread.id);
+      expect(h.engine.created).toHaveLength(0);
+      expect((await h.threads.get(h.thread.id))?.queue).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await held;
+    }
+    await waitFor("queued turn starts after release", () => h.engine.prompts.length === 1);
+    await slotFree(h);
+    expect(h.engine.prompts).toEqual(["操作后继续"]);
+  });
+
+  it("refuses a claim while a start or approval is pending and releases after an operation fails", async () => {
+    const starting = await harness({ whenWorkspaceReady: () => new Promise<void>(() => {}) });
+    const outcome = outcomeOf(starting.runs.start(starting.thread.id, [userMessage("u1", "开始")]));
+    await startWaiting(starting);
+    await expect(starting.runs.withIdleThread(starting.thread.id, "回收", async () => {})).rejects.toMatchObject({ code: "thread_running" });
+    await starting.runs.stop(starting.thread.id);
+    await outcome;
+
+    const parked = await harness({ behavior: askApproval });
+    await drain(await parked.runs.start(parked.thread.id, [userMessage("u1", "用工具")]));
+    await slotFree(parked);
+    await expect(parked.runs.withIdleThread(parked.thread.id, "回收", async () => {})).rejects.toMatchObject({ code: "thread_running" });
+
+    const idle = await harness();
+    await expect(idle.runs.withIdleThread(idle.thread.id, "收口", async () => { throw new Error("failed"); })).rejects.toThrow("failed");
+    await drain(await idle.runs.start(idle.thread.id, [userMessage("u1", "失败后继续")]));
+    await slotFree(idle);
+    expect(idle.engine.prompts).toEqual(["失败后继续"]);
+  });
+});

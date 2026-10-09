@@ -83,13 +83,13 @@ import type {
   ThreadMessageMetadata,
   ThreadRecord,
   ThreadRestorePoint,
-  ThreadTransition,
   ThreadWorkspace,
   UiDensity,
   UiTheme,
 } from "./types.js";
 import { silentLogger } from "./types.js";
-import { countUncommitted, createWorktree, discardSnapshot, reclaimWorktree, removeWorktree, restoreWorktree } from "./workspace.js";
+import { countUncommitted, createWorktree, removeWorktree } from "./workspace.js";
+import { createWorkspaceLifecycle, createdSince } from "./workspace-lifecycle.js";
 import { DEFAULT_WORKTREE_MAX_COUNT, enforceWorktreeLimit } from "./worktree-limit.js";
 import { failInterruptedSetups, readSetupLog, startSetup } from "./worktree-setup.js";
 
@@ -209,9 +209,6 @@ function readPreserveChanges(value: unknown): boolean {
 
 /** 模式 from a request body. Absent means「不改」; anything but the two words is a 400. */
 /** 「创建 worktree」's span, ending now. */
-function createdSince(startedAt: string): NonNullable<ThreadWorkspace["created"]> {
-  return { startedAt, finishedAt: new Date().toISOString() };
-}
 
 function readThreadMode(value: unknown): ThreadMode {
   if (value === "plan" || value === "agent") return value;
@@ -489,7 +486,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
   /** `keep`: the task whose worktree just came to be, never the one to give it back. */
   const trimWorktrees = (keep?: string): Promise<void> =>
     worktreeCap()
-      .then((max) => enforceWorktreeLimit({ dataDir, threads, projects, max, log, ...(keep != null ? { keep } : {}) }))
+      .then((max) => enforceWorktreeLimit({ dataDir, threads, projects, max, log, withIdleThread: runs.withIdleThread, ...(keep != null ? { keep } : {}) }))
       .then(() => {})
       .catch((error: unknown) => log.warn("回收超额 worktree 失败", error));
 
@@ -781,26 +778,12 @@ export function createApp(options: CreateAppOptions): VgentApp {
    * and what turns a second request away before it can start another move
    * underneath the first.
    */
-  const transitions = new Map<string, { direction: ThreadTransition; done: Promise<void> }>();
-
-  /** 归档中 / 恢复中: the worktree is being taken apart or put back, so nothing may touch it. */
-  const assertSettled = (thread: ThreadRecord): void => {
-    const direction = transitions.get(thread.id)?.direction ?? thread.transition;
-    if (direction != null) throw new ConflictError(`任务正在${direction === "archiving" ? "归档" : "恢复"}，稍等`, "thread_transitioning");
-  };
-
-  /** Takes the thread's slot; the returned function gives it back. */
-  const claimTransition = (id: string, direction: ThreadTransition): (() => void) => {
-    let release!: () => void;
-    const done = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    transitions.set(id, { direction, done });
-    return () => {
-      transitions.delete(id);
-      release();
-    };
-  };
+  const { assertSettled, claimTransition, reclaimFor, restoreFor, finishTransition, resumeTransitions, waitForTransition } = createWorkspaceLifecycle({
+    dataDir, threads, log, projectOf, threadOf,
+    setupWorkspace: (id, workspace, project) => setupWorkspace(id, workspace, project),
+    withIdleThread: runs.withIdleThread,
+    ...(options.beforeWorktreeSnapshot != null ? { beforeWorktreeSnapshot: options.beforeWorktreeSnapshot } : {}),
+  });
 
   /** Keeps the record's 「+N −M」 current after an action that changed the tree. */
   const restat = async (threadId: string): Promise<void> => {
@@ -855,7 +838,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     return c.json(await git.fileDiff(target.repoPath, path, scopedBase(thread, target, c.req.query("scope"))));
   });
 
-  app.post("/api/threads/:id/changes/revert", async (c) => {
+  app.post("/api/threads/:id/changes/revert", async (c) => runs.withIdleThread(c.req.param("id"), "还原文件", async () => {
     const id = c.req.param("id");
     const target = await targetOf(id);
     const body = (await c.req.json().catch(() => undefined)) as { path?: unknown } | undefined;
@@ -865,7 +848,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     const result = await oneAtATime(target.repoPath, () => git.revert(target.repoPath, path, target.baseline, { threadId: id, log }));
     await restat(id);
     return c.json(result);
-  });
+  }));
 
   // --- 收口 -------------------------------------------------------------
 
@@ -874,7 +857,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     return c.json(await integrator.status(await targetFor(thread), thread.applyUndo != null ? { applyUndo: thread.applyUndo } : {}));
   });
 
-  app.post("/api/threads/:id/integrate", async (c) => {
+  app.post("/api/threads/:id/integrate", async (c) => runs.withIdleThread(c.req.param("id"), "收口", async () => {
     const id = c.req.param("id");
     const thread = await threadOf(id);
     assertNotLive(thread);
@@ -915,7 +898,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
       ...(result.undo != null ? { undo: result.undo } : {}),
       ...(result.note != null ? { note: result.note } : {}),
     });
-  });
+  }));
 
   // --- checkpoint -------------------------------------------------------
 
@@ -953,7 +936,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
    * The same route moves *forward* again: `messageId` names where the thread
    * should stand, and `latest: true` undoes the restore for good.
    */
-  app.post("/api/threads/:id/checkpoints/restore", async (c) => {
+  app.post("/api/threads/:id/checkpoints/restore", async (c) => runs.withIdleThread(c.req.param("id"), "恢复检查点", async () => {
     const id = c.req.param("id");
     const thread = await threadOf(id);
     assertNotLive(thread);
@@ -997,7 +980,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
       ...(stats != null ? { changeStats: stats } : {}),
     };
     return c.json(body);
-  });
+  }));
 
   // --- files ------------------------------------------------------------
 
@@ -1075,95 +1058,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
 
   // --- workspace --------------------------------------------------------
 
-  /**
-   * Keep the task's changes in git and remove its worktree. `undefined` means
-   * there was nothing to do — no worktree, or it is already gone — so the
-   * caller leaves the record alone. Archiving shares this with the explicit
-   * route. Uncommitted changes go along only with `preserveChanges` — the user
-   * confirmed them; without it a dirty worktree is refused and left as it is.
-   */
-  const reclaimFor = async (thread: ThreadRecord, preserveChanges: boolean): Promise<ThreadWorkspace | undefined> => {
-    const workspace = thread.workspace;
-    if (workspace == null || workspace.reclaimed === true) return undefined;
-    const { snapshotPath } = await reclaimWorktree({
-      dataDir,
-      project: await projectOf(thread),
-      thread,
-      preserveChanges,
-      ...(options.beforeWorktreeSnapshot != null ? { onCaptured: options.beforeWorktreeSnapshot } : {}),
-    });
-    return { ...workspace, reclaimed: true, snapshotPath };
-  };
-
-  /**
-   * The other direction: the worktree back and the record saying so, then
-   * what 归档 did not keep — the ignored files — rebuilt by the project's
-   * setup, as on creation. `undefined` when the directory is already there.
-   */
-  const restoreFor = async (thread: ThreadRecord, patch: ThreadPatch = {}): Promise<ThreadRecord | undefined> => {
-    const workspace = thread.workspace;
-    if (workspace?.reclaimed !== true || workspace.snapshotPath == null) return undefined;
-    const project = await projectOf(thread);
-    const startedAt = new Date().toISOString();
-    const { branch } = await restoreWorktree({ dataDir, project, thread, snapshotPath: workspace.snapshotPath });
-    const record = await threads.update(thread.id, {
-      ...patch,
-      workspace: { mode: "worktree", path: workspace.path, branch, baseCommit: workspace.baseCommit, created: createdSince(startedAt) },
-    });
-    if (record.workspace != null) setupWorkspace(thread.id, record.workspace, project);
-    void discardSnapshot(dataDir, thread.id, workspace.snapshotPath).catch((error: unknown) => log.warn(`线程 ${thread.id} 用过的归档快照没删掉`, error));
-    return record;
-  };
-
-  /**
-   * The slow half of 归档 / 取消归档, after the record already says where the
-   * task is going: the worktree's snapshot-and-remove, or its way back. A
-   * failure takes the move back — the task returns to where it was, as the
-   * whole request used to leave it — and is rethrown for whoever is waiting.
-   */
-  const finishTransition = async (id: string, direction: ThreadTransition, archivedBefore: string | undefined): Promise<ThreadRecord> => {
-    try {
-      const thread = await threadOf(id);
-      if (direction === "archiving") {
-        const workspace = await reclaimFor(thread, thread.archivePreserveChanges === true);
-        // 撤销带回 is an offer about a task the user is still looking at.
-        // Archiving says they are done with it, so the offer goes away.
-        return await threads.update(id, {
-          ...(workspace != null ? { workspace } : {}),
-          applyUndo: undefined,
-          transition: undefined,
-          archivePreserveChanges: undefined,
-        });
-      }
-      return (await restoreFor(thread, { transition: undefined })) ?? (await threads.update(id, { transition: undefined }));
-    } catch (error) {
-      await threads
-        .update(id, {
-          transition: undefined,
-          archivePreserveChanges: undefined,
-          archivedAt: direction === "archiving" ? undefined : (archivedBefore ?? new Date().toISOString()),
-        })
-        .catch((failure: unknown) => log.warn(`线程 ${id} 的归档状态没能退回`, failure));
-      throw error;
-    }
-  };
-
-  /**
-   * A move the last process never finished: the record still says where the
-   * task was going, so it is carried out now. Failing takes it back just the
-   * same, only with nobody waiting for the answer.
-   */
-  const resumeTransitions = async (): Promise<void> => {
-    for (const summary of await threads.list()) {
-      if (summary.transition == null || transitions.has(summary.id)) continue;
-      const release = claimTransition(summary.id, summary.transition);
-      await finishTransition(summary.id, summary.transition, undefined)
-        .catch((error: unknown) => log.warn(`线程 ${summary.id} 没做完的归档已退回`, error))
-        .finally(release);
-    }
-  };
-
-  app.post("/api/threads/:id/workspace/reclaim", async (c) => {
+  app.post("/api/threads/:id/workspace/reclaim", async (c) => runs.withIdleThread(c.req.param("id"), "回收工作目录", async () => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => undefined)) as { preserveChanges?: unknown } | undefined;
     const thread = await threadOf(id);
@@ -1176,7 +1071,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     if (thread.workspace == null) throw new ConflictError("此任务没有独立工作目录", "workspace_not_worktree");
     const workspace = await reclaimFor(thread, readPreserveChanges(body?.preserveChanges));
     return c.json(workspace == null ? thread : await threads.update(id, { workspace }));
-  });
+  }));
 
   // How many files the worktree has that git has not committed: what 归档 /
   // 回收 would take along, and so what the user confirms first.
@@ -1199,14 +1094,14 @@ export function createApp(options: CreateAppOptions): VgentApp {
     });
   });
 
-  app.post("/api/threads/:id/workspace/restore", async (c) => {
+  app.post("/api/threads/:id/workspace/restore", async (c) => runs.withIdleThread(c.req.param("id"), "恢复工作目录", async () => {
     const id = c.req.param("id");
     const thread = await threadOf(id);
     assertSettled(thread);
     const record = await restoreFor(thread);
     if (record == null) throw new ConflictError("此任务的工作目录没有被回收，无需恢复", "workspace_not_reclaimed");
     return c.json(record);
-  });
+  }));
 
   // --- threads ----------------------------------------------------------
 
@@ -1356,91 +1251,98 @@ export function createApp(options: CreateAppOptions): VgentApp {
     const body = (await c.req.json().catch(() => undefined)) as Record<string, unknown> | undefined;
     const marksRead = "unread" in (body ?? {});
     if (marksRead && typeof body?.unread !== "boolean") throw new BadRequestError("unread 只能是布尔值", "invalid_unread");
-    const current = await threads.get(id);
-    if (current == null) throw new NotFoundError(`线程不存在: ${id}`, "thread_not_found");
-    // A running turn owns its configuration snapshot. Model choices are saved
-    // for the next turn, including queued turns; lifecycle edits still wait.
     const nextTurnFields = new Set(["model", "reasoningEffort", "serviceTier", "contextWindow", "unread"]);
-    const canEditWhileRunning = Object.keys(body ?? {}).every((key) =>
-      nextTurnFields.has(key) || (key === "engine" && body?.engine === current.engine),
-    );
-    if (!canEditWhileRunning && runs.isRunning(id)) {
-      throw new ConflictError(`线程正在运行，无法修改: ${id}`, "thread_running");
-    }
-
-    // `engine` and `model` travel together: picking another engine's model on an
-    // empty thread is one edit, not two.
-    const engine = asEngine(body?.engine);
-    // Switching engines mid-conversation would hand a history the new runtime
-    // never produced to a session that cannot resume it. An empty thread has
-    // nothing to carry over, so it is free to change.
-    if (engine != null && engine !== current.engine && current.messages.length > 0) {
-      throw new ConflictError("已有对话的任务不能换引擎，请新建任务", "engine_locked");
-    }
-
-    // 模式 decides what the *next* turn does, so it cannot change under a turn
-    // that is already running or parked on a question.
-    const mode = body?.mode === undefined ? undefined : readThreadMode(body.mode);
-    if (mode != null) assertNotLive(current);
-    // Either half of「模式 + 引擎」may be the one that breaks the pair.
-    assertModeSupported(mode ?? current.mode ?? "agent", engine ?? current.engine);
-
-    // 归档 is a lifecycle move, not a field edit: it reclaims the task's
-    // worktree on the way in and restores it on the way out. The task moves
-    // first — this update is what the sidebar sees — and carries a
-    // `transition` while its worktree catches up; the response waits for that.
-    const lifecycle: ThreadPatch = {};
-    if ("archived" in (body ?? {})) {
-      if (typeof body?.archived !== "boolean") throw new BadRequestError("archived 只能是布尔值", "invalid_archived");
-      // A pending worktree cannot be archived before it has a record to reclaim.
-      if (body.archived && current.workspaceState === "creating") {
-        throw new ConflictError("工作目录正在创建，稍后再归档", "workspace_not_ready");
+    const update = async () => {
+      const current = await threads.get(id);
+      if (current == null) throw new NotFoundError(`线程不存在: ${id}`, "thread_not_found");
+      // A running turn owns its configuration snapshot. Model choices are saved
+      // for the next turn, including queued turns; lifecycle edits still wait.
+      const canEditWhileRunning = Object.keys(body ?? {}).every((key) =>
+        nextTurnFields.has(key) || (key === "engine" && body?.engine === current.engine),
+      );
+      if (!canEditWhileRunning && runs.isRunning(id)) {
+        throw new ConflictError(`线程正在运行，无法修改: ${id}`, "thread_running");
       }
-      // Archiving reclaims the worktree, so it needs the same guard 收口 does.
-      assertNotLive(current);
-      assertSettled(current);
-      const workspace = current.workspace;
-      if (body.archived) {
-        if (current.archivedAt == null) {
-          lifecycle.archivedAt = new Date().toISOString();
-          if (workspace != null && workspace.reclaimed !== true) {
-            lifecycle.transition = "archiving";
-            if (readPreserveChanges(body.preserveChanges)) lifecycle.archivePreserveChanges = true;
-          } else {
-            // Nothing to reclaim, so the move is complete now — see `finishTransition`.
-            lifecycle.applyUndo = undefined;
-          }
+
+      // `engine` and `model` travel together: picking another engine's model on an
+      // empty thread is one edit, not two.
+      const engine = asEngine(body?.engine);
+      // Switching engines mid-conversation would hand a history the new runtime
+      // never produced to a session that cannot resume it. An empty thread has
+      // nothing to carry over, so it is free to change.
+      if (engine != null && engine !== current.engine && current.messages.length > 0) {
+        throw new ConflictError("已有对话的任务不能换引擎，请新建任务", "engine_locked");
+      }
+
+      // 模式 decides what the *next* turn does, so it cannot change under a turn
+      // that is already running or parked on a question.
+      const mode = body?.mode === undefined ? undefined : readThreadMode(body.mode);
+      if (mode != null) assertNotLive(current);
+      // Either half of「模式 + 引擎」may be the one that breaks the pair.
+      assertModeSupported(mode ?? current.mode ?? "agent", engine ?? current.engine);
+
+      // 归档 is a lifecycle move, not a field edit: it reclaims the task's
+      // worktree on the way in and restores it on the way out. The task moves
+      // first — this update is what the sidebar sees — and carries a
+      // `transition` while its worktree catches up; the response waits for that.
+      const lifecycle: ThreadPatch = {};
+      if ("archived" in (body ?? {})) {
+        if (typeof body?.archived !== "boolean") throw new BadRequestError("archived 只能是布尔值", "invalid_archived");
+        // A pending worktree cannot be archived before it has a record to reclaim.
+        if (body.archived && current.workspaceState === "creating") {
+          throw new ConflictError("工作目录正在创建，稍后再归档", "workspace_not_ready");
         }
-      } else {
-        lifecycle.archivedAt = undefined;
-        if (workspace?.reclaimed === true && workspace.snapshotPath != null) lifecycle.transition = "unarchiving";
+        // Archiving reclaims the worktree, so it needs the same guard 收口 does.
+        assertNotLive(current);
+        assertSettled(current);
+        const workspace = current.workspace;
+        if (body.archived) {
+          if (current.archivedAt == null) {
+            lifecycle.archivedAt = new Date().toISOString();
+            if (workspace != null && workspace.reclaimed !== true) {
+              lifecycle.transition = "archiving";
+              if (readPreserveChanges(body.preserveChanges)) lifecycle.archivePreserveChanges = true;
+            } else {
+              // Nothing to reclaim, so the move is complete now — see `finishTransition`.
+              lifecycle.applyUndo = undefined;
+            }
+          }
+        } else {
+          lifecycle.archivedAt = undefined;
+          if (workspace?.reclaimed === true && workspace.snapshotPath != null) lifecycle.transition = "unarchiving";
+        }
       }
-    }
-    const direction = lifecycle.transition;
-    const release = direction != null ? claimTransition(id, direction) : undefined;
-    try {
-      const record = await threads.update(id, {
-        ...lifecycle,
-        ...(typeof body?.title === "string" ? { title: body.title } : {}),
-        ...(engine != null ? { engine } : {}),
-        ...(mode != null ? { mode } : {}),
-        ...(marksRead ? { unread: body?.unread === true } : {}),
-        ...("model" in (body ?? {}) ? { model: typeof body?.model === "string" ? body.model : undefined } : {}),
-        // `null` clears it; an absent key leaves it alone.
-        ...("reasoningEffort" in (body ?? {}) ? { reasoningEffort: readReasoningEffort(body?.reasoningEffort) } : {}),
-        ...("serviceTier" in (body ?? {}) ? { serviceTier: readServiceTier(body?.serviceTier) } : {}),
-        // A window belongs to the model it was picked for: another model takes its own unless the same edit names one.
-        ...("contextWindow" in (body ?? {})
-          ? { contextWindow: readContextWindow(body?.contextWindow) }
-          : "model" in (body ?? {}) && body?.model !== current.model
-            ? { contextWindow: undefined }
-            : {}),
-      });
-      if (direction == null) return c.json(record);
-      return c.json(await finishTransition(id, direction, current.archivedAt));
-    } finally {
-      release?.();
-    }
+      const direction = lifecycle.transition;
+      const release = direction != null ? claimTransition(id, direction) : undefined;
+      try {
+        const record = await threads.update(id, {
+          ...lifecycle,
+          ...(typeof body?.title === "string" ? { title: body.title } : {}),
+          ...(engine != null ? { engine } : {}),
+          ...(mode != null ? { mode } : {}),
+          ...(marksRead ? { unread: body?.unread === true } : {}),
+          ...("model" in (body ?? {}) ? { model: typeof body?.model === "string" ? body.model : undefined } : {}),
+          // `null` clears it; an absent key leaves it alone.
+          ...("reasoningEffort" in (body ?? {}) ? { reasoningEffort: readReasoningEffort(body?.reasoningEffort) } : {}),
+          ...("serviceTier" in (body ?? {}) ? { serviceTier: readServiceTier(body?.serviceTier) } : {}),
+          // A window belongs to the model it was picked for: another model takes its own unless the same edit names one.
+          ...("contextWindow" in (body ?? {})
+            ? { contextWindow: readContextWindow(body?.contextWindow) }
+            : "model" in (body ?? {}) && body?.model !== current.model
+              ? { contextWindow: undefined }
+              : {}),
+        });
+        if (direction == null) return c.json(record);
+        return c.json(await finishTransition(id, direction, current.archivedAt));
+      } finally {
+        release?.();
+      }
+    };
+    const keys = Object.keys(body ?? {});
+    if (keys.every(key => nextTurnFields.has(key))) return update();
+    if (keys.every(key => nextTurnFields.has(key) || key === "engine") &&
+        (await threads.get(id))?.engine === body?.engine) return update();
+    return runs.withIdleThread(id, body?.archived === true ? "归档" : body?.archived === false ? "恢复" : "修改任务", update);
   });
 
   // --- 排队 -------------------------------------------------------------
@@ -1532,13 +1434,13 @@ export function createApp(options: CreateAppOptions): VgentApp {
   // `store/plans.ts`.
   app.get("/api/threads/:id/plan", async (c) => c.json(await plans.get((await threadOf(c.req.param("id"))).id)));
 
-  app.put("/api/threads/:id/plan", async (c) => {
+  app.put("/api/threads/:id/plan", async (c) => runs.withIdleThread(c.req.param("id"), "保存计划", async () => {
     const thread = await threadOf(c.req.param("id"));
     // Saving under a running turn would be overwritten by it the moment it ends.
     assertNotLive(thread);
     const body = (await c.req.json().catch(() => undefined)) as { content?: unknown } | undefined;
     return c.json(await plans.put(thread.id, readPlanContent(body?.content)));
-  });
+  }));
 
   // --- 草稿 -------------------------------------------------------------
 
@@ -1595,20 +1497,17 @@ export function createApp(options: CreateAppOptions): VgentApp {
       const reason = error instanceof Error ? error.message : String(error);
       outcome = { compaction: { startedAt, error: reason.slice(0, 500) } };
     }
-    // Let go and write in the same tick: the store writes a thread's changes in
-    // the order they were asked for, so a 压缩 started right after lands after
-    // this, and a turn that reads the record before it lands still finds the
-    // 压缩 going on and is refused.
-    release();
-    const settled = await threads.update(id, outcome).catch((error: unknown) => {
+    try {
+      const settled = await threads.update(id, outcome);
+      // Keep the persisted restart intent eligible even if the boot pass had
+      // already finished before this compaction began. The claim still holds,
+      // so this queues the recovery for release without starting underneath us.
+      if (settled.restartRecovery != null) await runs.resumeInterrupted(id);
+    } catch (error) {
       log.warn(`保存线程 ${id} 的压缩结果失败`, error);
-      return undefined;
-    });
-    // A 自动继续 that came while it ran waited for it; what was sent went into the queue.
-    if (settled?.restartRecovery != null) {
-      void runs.resumeInterrupted(id).catch((error: unknown) => log.warn(`线程 ${id} 自动继续失败`, error));
+    } finally {
+      release();
     }
-    void runs.dispatchQueue(id).catch((error: unknown) => log.warn(`线程 ${id} 的排队消息没能发出`, error));
   };
 
   app.post("/api/threads/:id/compact", async (c) => {
@@ -1656,36 +1555,39 @@ export function createApp(options: CreateAppOptions): VgentApp {
 
   app.delete("/api/threads/:id", async (c) => {
     const id = c.req.param("id");
+    await runs.waitForIdleOperation(id);
     await runs.stop(id);
     // A pending worktree or archive move must finish before removal can inspect its directory.
     await pendingWorkspaces.get(id);
-    await transitions.get(id)?.done;
-    const thread = await threads.get(id);
-    // A failed ownership check aborts the delete: a thread record is the only
-    // thing that still points at a worktree, so it outlives a directory we
-    // refused to touch.
-    if (thread?.workspace != null) await removeWorktree({ dataDir, project: await projectOf(thread), thread });
-    await plans.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的计划文档失败`, error));
-    // 附件 written out for a harness engine live under the data dir, keyed by thread.
-    await rm(join(dataDir, "attachments", id), { recursive: true, force: true }).catch((error: unknown) =>
-      log.warn(`删除线程 ${id} 的附件失败`, error),
-    );
-    // The full output of long shell commands, kept by the built-in bash tool so the
-    // model can read what the truncated result left out.
-    await rm(join(dataDir, "outputs", id), { recursive: true, force: true }).catch((error: unknown) =>
-      log.warn(`删除线程 ${id} 的命令输出失败`, error),
-    );
-    await drafts.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的草稿失败`, error));
-    // Checkpoint refs live in the project's own ref store, which every worktree
-    // shares — removing the directory above does not take them with it.
-    const project = thread == null || isNoProject(thread.projectId) ? undefined : await projects.get(thread.projectId);
-    if (project != null) await deleteCheckpoints({ repoPath: project.repoPath, threadId: id, log });
-    // 无项目: the task's directory was only ever its own.
-    if (thread != null && isNoProject(thread.projectId)) {
-      await rm(scratchDirOf(dataDir, id), { recursive: true, force: true }).catch((error: unknown) => log.warn(`删除线程 ${id} 的临时目录失败`, error));
-    }
-    await threads.remove(id);
-    return c.body(null, 204);
+    await waitForTransition(id);
+    return runs.withIdleThread(id, "删除任务", async () => {
+      const thread = await threads.get(id);
+      // A failed ownership check aborts the delete: a thread record is the only
+      // thing that still points at a worktree, so it outlives a directory we
+      // refused to touch.
+      if (thread?.workspace != null) await removeWorktree({ dataDir, project: await projectOf(thread), thread });
+      await plans.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的计划文档失败`, error));
+      // 附件 written out for a harness engine live under the data dir, keyed by thread.
+      await rm(join(dataDir, "attachments", id), { recursive: true, force: true }).catch((error: unknown) =>
+        log.warn(`删除线程 ${id} 的附件失败`, error),
+      );
+      // The full output of long shell commands, kept by the built-in bash tool so the
+      // model can read what the truncated result left out.
+      await rm(join(dataDir, "outputs", id), { recursive: true, force: true }).catch((error: unknown) =>
+        log.warn(`删除线程 ${id} 的命令输出失败`, error),
+      );
+      await drafts.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的草稿失败`, error));
+      // Checkpoint refs live in the project's own ref store, which every worktree
+      // shares — removing the directory above does not take them with it.
+      const project = thread == null || isNoProject(thread.projectId) ? undefined : await projects.get(thread.projectId);
+      if (project != null) await deleteCheckpoints({ repoPath: project.repoPath, threadId: id, log });
+      // 无项目: the task's directory was only ever its own.
+      if (thread != null && isNoProject(thread.projectId)) {
+        await rm(scratchDirOf(dataDir, id), { recursive: true, force: true }).catch((error: unknown) => log.warn(`删除线程 ${id} 的临时目录失败`, error));
+      }
+      await threads.remove(id);
+      return c.body(null, 204);
+    });
   });
 
   // --- settings ---------------------------------------------------------

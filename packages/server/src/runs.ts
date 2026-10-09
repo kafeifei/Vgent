@@ -51,6 +51,7 @@ import type {
 } from "./types.js";
 import { silentLogger } from "./types.js";
 import { whenSetupSettled } from "./worktree-setup.js";
+import { createThreadLifecycle } from "./thread-lifecycle.js";
 
 /** Mid-turn persists are at least this far apart; the final one always lands. */
 const PERSIST_INTERVAL_MS = 1000;
@@ -325,6 +326,10 @@ export interface RunManager {
    * not dispatched and 自动继续 waits.
    */
   claimCompaction(threadId: string): () => void;
+  /** Claim before reading state; no start or other host mutation can enter until work settles. */
+  withIdleThread<T>(threadId: string, action: string, work: () => Promise<T>): Promise<T>;
+  /** Deletion waits for a host operation already in progress before stopping and claiming. */
+  waitForIdleOperation(threadId: string): Promise<void>;
   /**
    * Stop every live run and destroy every parked engine. For shutdown. A start
    * not yet committed is cancelled rather than waited for; its message stays
@@ -402,8 +407,6 @@ export function createRunManager(options: {
   const dispatching = new Map<string, Promise<void>>();
   /** Every start that is not a run yet; `stop()` and `stopAll()` cancel these. */
   const pendingStarts = new Map<string, Set<PendingStart>>();
-  /** Threads a background 压缩 holds (`claimCompaction`): nothing may start on them meanwhile. */
-  const compacting = new Set<string>();
   const locked = async <T>(locks: Map<string, Promise<void>>, threadId: string, work: () => Promise<T>): Promise<T> => {
     const previous = locks.get(threadId);
     let release!: () => void;
@@ -458,6 +461,11 @@ export function createRunManager(options: {
    * destroys it and starts over (new user prompt).
    */
   const parked = new Map<string, ParkedEngine>();
+  const deferredRecovery = new Set<string>();
+  const lifecycle = createThreadLifecycle((id) => {
+    if (runs.has(id) || finishing.has(id) || (pendingStarts.get(id)?.size ?? 0) > 0) return "running";
+    return parked.has(id) ? "parked" : undefined;
+  });
 
   /**
    * The 计划文档 a finished Plan turn leaves behind: the assistant message's text
@@ -1424,6 +1432,7 @@ export function createRunManager(options: {
     work: (pending: PendingStart) => Promise<T>,
     onCancelled?: (cause: CancelCause) => Promise<void>,
   ): Promise<T> => {
+    try { lifecycle.assertAvailable(threadId); } catch (error) { return Promise.reject(error); }
     // Registered before the lock is even asked for: a start queued behind
     // another is just as much on its way as the one at the front.
     const pending: PendingStart = { abort: new AbortController(), committed: false, done: Promise.resolve() };
@@ -1499,7 +1508,7 @@ export function createRunManager(options: {
   const startTurn = (threadId: string, uiMessages: unknown, onCancelled?: (cause: CancelCause) => Promise<void>): Promise<ChunkHub> => {
     // 压缩中: refused before it is even on its way, so a claim never has a start
     // under it that read the history before the summary was asked for.
-    if (compacting.has(threadId)) return Promise.reject(new ConflictError("正在压缩上下文，压完再发", "thread_compacting"));
+    try { lifecycle.assertAvailable(threadId); } catch (error) { return Promise.reject(error); }
     return beginStart(threadId, (pending) => startTurnUnlocked(threadId, uiMessages, pending), onCancelled);
   };
 
@@ -1575,7 +1584,7 @@ export function createRunManager(options: {
   const dispatchQueue = (threadId: string): Promise<void> =>
     locked(dispatching, threadId, async () => {
       // 压缩中: whatever queued up meanwhile goes out once the summary is in.
-      if (options.queue == null || runs.has(threadId) || compacting.has(threadId)) return;
+      if (options.queue == null || runs.has(threadId) || lifecycle.has(threadId)) return;
       const thread = await threads.get(threadId).catch(() => undefined);
       if (thread == null || thread.archivedAt != null || thread.transition != null || thread.status !== "idle") return;
       if (thread.compaction != null && thread.compaction.error == null) return;
@@ -1599,6 +1608,14 @@ export function createRunManager(options: {
       void dispatchQueue(threadId);
     }, 0);
     timer.unref?.();
+  };
+
+  const wakeAfterOperation = (threadId: string): void => {
+    if (shuttingDown) { deferredRecovery.delete(threadId); return; }
+    if (deferredRecovery.delete(threadId)) {
+      void manager.resumeInterrupted(threadId).catch((error: unknown) => log.warn(`线程 ${threadId} 自动继续失败`, error));
+    }
+    scheduleDispatch(threadId);
   };
 
   /** 停止 on a turn parked on the human: its engine goes, its open calls are closed, its steers settle. */
@@ -1672,15 +1689,19 @@ export function createRunManager(options: {
     }
   };
 
-  return {
+  const manager: RunManager = {
     start: (threadId, uiMessages) =>
       startTurn(threadId, uiMessages, async (cause) => {
         if (cause === "shutdown") await keepForNextLaunch(threadId, uiMessages);
       }),
 
     resumeInterrupted(threadId) {
-      // 压缩中: the intent stays, and the compaction asks again once it is done.
-      if (compacting.has(threadId)) return Promise.resolve();
+      // A host operation holds the files still. Keep the recovery request and
+      // retry once it releases the task, even if that operation fails.
+      if (lifecycle.has(threadId)) {
+        deferredRecovery.add(threadId);
+        return Promise.resolve();
+      }
       // A start like any other, so 停止 and the shutdown reach it while it waits.
       return beginStart(threadId, async (pending) => {
         if (shuttingDown || runs.has(threadId)) return;
@@ -1766,19 +1787,27 @@ export function createRunManager(options: {
     },
 
     claimCompaction(threadId) {
-      // One synchronous step, so nothing can begin between the checks and the
-      // claim; a start that comes after it is refused (`startTurn`). A run only
-      // finishing its bookkeeping counts: it still writes the history.
-      if (compacting.has(threadId)) throw new ConflictError("正在压缩，稍等", "compact_running");
-      if (runs.has(threadId) || (pendingStarts.get(threadId)?.size ?? 0) > 0) {
-        throw new ConflictError("任务运行中，等它结束再压缩", "thread_running");
-      }
-      if (parked.has(threadId)) throw new ConflictError("有待处理的审批或提问，先处理完再压缩", "compact_pending");
-      compacting.add(threadId);
-      return () => {
-        compacting.delete(threadId);
-      };
+      const release = lifecycle.claim(threadId, "压缩");
+      return () => { release(); wakeAfterOperation(threadId); };
     },
+
+    async withIdleThread(threadId, action, work) {
+      // The UI already says the turn is over while its final snapshot and
+      // resume state are being saved. Wait for that tail, as the next turn
+      // does, then claim synchronously against any new start.
+      const active = runs.get(threadId);
+      if (active?.hub.closed) await active.done.catch(() => {});
+      if (shuttingDown) throw new ConflictError("服务正在退出", "server_stopping");
+      const release = lifecycle.claim(threadId, action);
+      try {
+        return await work();
+      } finally {
+        release();
+        wakeAfterOperation(threadId);
+      }
+    },
+
+    waitForIdleOperation: lifecycle.wait,
 
     async stopAll(options) {
       shuttingDown = true;
@@ -1842,6 +1871,7 @@ export function createRunManager(options: {
       };
     },
   };
+  return manager;
 }
 
 /**

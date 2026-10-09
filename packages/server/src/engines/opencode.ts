@@ -1,4 +1,3 @@
-import { collectHarnessAgentToolApprovalContinuations, collectHarnessAgentToolResultContinuations } from "@ai-sdk/harness/agent";
 import {
   CODEX_SUBSCRIPTION_PREFIX,
   agentInstructionsSection,
@@ -25,7 +24,7 @@ import { BadRequestError, EngineUnavailableError, TurnResumeFailedError } from "
 import { PROVIDER_DEFAULT_LEVEL, effectiveReasoningLevel } from "../reasoning.js";
 import { createProviderStore } from "../store/providers.js";
 import type { EngineDescriptor } from "./capabilities.js";
-import { stripDeniedApprovalResults } from "./harness-messages.js";
+import { createHarnessRunner } from "./harness-runner.js";
 import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from "./registry.js";
 import { memoryDirOf, memorySourcesOf, NO_MODEL } from "./vgent.js";
 import { copilotRouteFor, type CopilotRoute } from "./copilot.js";
@@ -299,72 +298,13 @@ export function createOpenCodeEngineFactory(options: OpenCodeEngineFactoryOption
         throw new TurnResumeFailedError("服务重启后未能恢复这一轮，请重新发送", { cause: error });
       });
 
-      let ended = false;
-      let pendingContinuation = continueFrom != null;
-
-      return {
-        hasUnfinishedTurn: () => engine.session.hasUnfinishedTurn(),
-
-        async stream({ messages, abortSignal }) {
-          const harnessMessages = stripDeniedApprovalResults(messages);
-          if (pendingContinuation) {
-            pendingContinuation = false;
-            const result = await engine.harnessAgent.continueStream({
-              session: engine.session,
-              toolApprovalContinuations: collectHarnessAgentToolApprovalContinuations({ messages: harnessMessages }),
-              toolResultContinuations: collectHarnessAgentToolResultContinuations({ messages: harnessMessages }),
-              abortSignal,
-            });
-            return { stream: withoutFileChangeNotices(result.stream as ReadableStream<TextStreamPart<ToolSet>>) };
-          }
-          const result = await engine.harnessAgent.stream({
-            session: engine.session,
-            messages: harnessMessages,
-            abortSignal,
-            options: undefined,
-          });
-          return { stream: withoutFileChangeNotices(result.stream as ReadableStream<TextStreamPart<ToolSet>>) };
-        },
-
-        // Resolves once OpenCode has queued the message on the busy session; it has no event for when a step takes it.
-        steer: (text, messageId) => engine.harnessAgent.experimental_steer({ session: engine.session, text, messageId }),
-
-        async destroy() {
-          if (ended) return;
-          ended = true;
-          await engine.dispose().catch((error) => ctx.log.warn(`销毁 OpenCode session 失败 (thread ${ctx.thread.id})`, error));
-        },
-
-        async suspend() {
-          if (ended) throw new Error(`OpenCode 引擎已经结束，无法挂起 (thread ${ctx.thread.id})`);
-          const continueTurn = await engine.suspend();
-          ended = true;
-          return {
-            version: 1,
-            sessionId: ctx.thread.id,
-            ...(ctx.harnessState?.resumeFrom != null ? { resumeFrom: ctx.harnessState.resumeFrom } : {}),
-            continueFrom: continueTurn,
-            updatedAt: new Date().toISOString(),
-          };
-        },
-
-        async finish() {
-          if (ended) return;
-          ended = true;
-          try {
-            const state = await engine.stop();
-            await ctx.saveHarnessState({
-              version: 1,
-              sessionId: ctx.thread.id,
-              resumeFrom: state,
-              updatedAt: new Date().toISOString(),
-            });
-          } catch (error) {
-            ctx.log.warn(`保存 OpenCode resume 状态失败 (thread ${ctx.thread.id})`, error);
-            await engine.dispose().catch(() => {});
-          }
-        },
-      };
+      return createHarnessRunner({
+        engine,
+        ctx,
+        label: "OpenCode",
+        continuing: continueFrom != null,
+        transform: withoutFileChangeNotices,
+      });
     },
   };
 }

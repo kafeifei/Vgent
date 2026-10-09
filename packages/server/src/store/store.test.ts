@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -75,6 +75,31 @@ describe("readJsonOrQuarantine", () => {
 
 describe("createThreadStore", () => {
   const seed = (dir: string) => createThreadStore(dir);
+
+  it.each(["create", "update", "remove"] as const)("reconciles a stale valid index after a crash during %s", async (operation) => {
+    const dir = await tempDir();
+    const store = seed(dir);
+    const first = await store.create({ projectId: "p1", engine: "claude-code", title: "before" });
+    const indexPath = join(dir, "threads", "index.json");
+    const oldIndex = await readFile(indexPath);
+    let expected: string[];
+    if (operation === "create") {
+      const second = await store.create({ projectId: "p1", engine: "claude-code" });
+      expected = [first.id, second.id];
+    } else if (operation === "update") {
+      await store.update(first.id, { title: "after", status: "running" });
+      expected = [first.id];
+    } else {
+      await store.remove(first.id);
+      expected = [];
+    }
+    // Disk state of a crash after the record write/remove, before the index rename.
+    await writeFile(indexPath, oldIndex);
+    const listed = await seed(dir).list();
+    expect(listed.map(thread => thread.id).sort()).toEqual(expected.sort());
+    if (operation === "update") expect(listed[0]).toMatchObject({ title: "after", status: "running" });
+    expect(JSON.parse(await readFile(indexPath, "utf8")).threads).toEqual(listed);
+  });
 
   it("rebuilds the index by scanning thread files", async () => {
     const dir = await tempDir();

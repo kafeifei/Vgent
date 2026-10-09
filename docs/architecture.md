@@ -119,6 +119,9 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 
 ## 后端 `@vgent/server`（Hono）
 
+- **生命周期边界**：`thread-lifecycle.ts` 统一占用一个任务；`runs.ts` 的待启动、运行、等待人和收尾状态与宿主操作互斥。回收/恢复工作目录、归档、收口、恢复检查点、还原文件和压缩都要先占用，再读取最新任务，持有到文件操作及记录保存完成。队列和自动继续遇到占用先保留，释放后再调度。`workspace-lifecycle.ts` 管归档/恢复的持久状态、失败回退和启动恢复，HTTP 路由负责入参和响应。
+- **harness 会话**：Claude Code 和 OpenCode 共用 `engines/harness-runner.ts` 的续跑、挂起、结束与清理；模型路由、认证、用量统计和流转换留在各自适配器。原生 Codex app-server 与自研引擎继续使用自己的生命周期。
+- **索引恢复**：任务正文是持久化的事实来源，`threads/index.json` 只是摘要索引；每次启动都核对正文并按需重建，修复正文与索引两次原子写之间中断造成的新增遗漏、旧状态或删除残留。
 - **端点**：`POST /chat/:threadId` 返回 UI message stream（`createAgentUIStreamResponse`）；`GET /chat/:threadId/stream` 续流；`GET /state` SSE 推项目、线程、审批、子代理状态；项目、线程、设置、worktree 的 REST。
 - **可重放流**：搬 freecode `server/chat-stream.ts` 的思路，每轮一个 chunk hub，持久化消息和所有重连客户端都从它重建。
 - **持久化**：`~/.vgent/` 下**一个线程一个文件** `threads/<id>.json` 加小索引，设置和项目单独存。**不做** freecode 那种整库单文件每 40ms 全量重写；写用 temp + rename 并 fsync 父目录；解析失败把坏文件改名 `.corrupt-<ts>` 后继续，不 exit。线程 id 会成为文件名（`threads/<id>.json`、`plans/<id>.md`、`attachments/<id>`），只认 `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`（`store/threads.ts` 的 `isThreadId`）：Hono 会把路由参数里的 `%2F` 解码，所以 `app.ts` 在 `/api/threads/:id*`、`/api/chat/:threadId*` 前面挂了中间件，`threads` / `plans` store 自己也 `assertThreadId`，不合格的当作不存在，回 404 `thread_not_found`。删任务时 `outputs/<id>` 一起删。

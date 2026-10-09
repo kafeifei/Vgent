@@ -945,6 +945,37 @@ describe("createApp", () => {
     expect(await reclaimed.json()).toMatchObject({ error: { code: "workspace_reclaimed" } });
   });
 
+  it("holds the task throughout an explicit reclaim, excluding starts and other lifecycle operations", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const fake = createFakeEngine();
+    const app = makeApp(await tempDir(), fake.factory, undefined, {
+      beforeWorktreeSnapshot: async () => { entered.resolve(); await gate.promise; },
+    });
+    const project = await (await postJson(app, "/api/projects", { repoPath: await gitRepo() })).json() as Project;
+    const thread = await (await postJson(app, "/api/threads", { projectId: project.id, engine: "claude-code", workspace: "worktree" })).json() as ThreadRecord;
+    const path = workspaceOf(thread);
+    const reclaim = postJson(app, `/api/threads/${thread.id}/workspace/reclaim`, {});
+    try {
+      await entered.promise;
+      const start = await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "开始")] });
+      expect(start.status).toBe(409);
+      expect(await start.json()).toMatchObject({ error: { code: "thread_busy" } });
+      for (const suffix of ["workspace/reclaim", "workspace/restore", "integrate", "changes/revert"]) {
+        expect((await postJson(app, `/api/threads/${thread.id}/${suffix}`, { action: "commit", path: "tracked.txt" })).status).toBe(409);
+      }
+      expect(fake.created).toHaveLength(0);
+      expect((await stat(path)).isDirectory()).toBe(true);
+    } finally {
+      gate.resolve();
+      expect((await reclaim).status).toBe(200);
+    }
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await postJson(app, `/api/threads/${thread.id}/workspace/restore`, {})).status).toBe(200);
+    await readSse(await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u2", "恢复后开始")] }));
+    expect(fake.created).toHaveLength(1);
+  }, 30_000);
+
   it("runs a task in its own worktree and takes the directory back on delete", async () => {
     const dir = await tempDir();
     const repo = await gitRepo();
@@ -1567,6 +1598,17 @@ describe("createApp", () => {
     throw new Error("压缩一直没结束");
   };
 
+  // The final record becomes visible before its index write and the task's
+  // exclusive claim are released. A follow-up waits for that complete commit.
+  const compactAfterSettlement = async (app: VgentApp, threadId: string): Promise<Response> => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const response = await postJson(app, `/api/threads/${threadId}/compact`, {});
+      if (response.status !== 409 || (await response.clone().json()).error?.code !== "compact_running") return response;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("压缩完成后任务一直没有释放");
+  };
+
   /** A summariser that answers only when told to, so a test can look at a 压缩 in progress. */
   const heldSummariser = () => {
     let release!: () => void;
@@ -1631,7 +1673,7 @@ describe("createApp", () => {
     expect(record.compaction).toBeUndefined();
     expect(record.messages).toHaveLength(4);
     // Done, so a second one may start.
-    expect((await postJson(app, `/api/threads/${thread.id}/compact`, {})).status).toBe(202);
+    expect((await compactAfterSettlement(app, thread.id)).status).toBe(202);
     await settledCompaction(dataDir, thread.id);
   });
 
@@ -1660,7 +1702,8 @@ describe("createApp", () => {
     expect(failed.messages).toEqual(historyBeforeCompact);
 
     fail = false;
-    const retry = await postJson(app, `/api/threads/${thread.id}/compact`, {});
+    const retry = await compactAfterSettlement(app, thread.id);
+    expect(retry.status).toBe(202);
     expect(((await retry.json()) as ThreadRecord).compaction).toEqual({ startedAt: expect.any(String) });
     expect((await settledCompaction(dataDir, thread.id)).messages).toHaveLength(4);
   });

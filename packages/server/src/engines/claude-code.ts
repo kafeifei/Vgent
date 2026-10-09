@@ -1,17 +1,16 @@
-import { collectHarnessAgentToolApprovalContinuations, collectHarnessAgentToolResultContinuations } from "@ai-sdk/harness/agent";
 import { engineOptionsOf, type EngineOptions } from "../engine-options.js";
 import { agentInstructionsSection, connectMcpServers, decideApproval, loadAgentInstructions, planModeInstructions, type PermissionMode } from "@vgent/engine";
 import { cuaMcpConfig, onlyCuaTools, requireCuaDriver } from "../computer-use/cua.js";
 import { claudeCodeEffort, claudeCodeProviderEnv, claudeCodeThinking, createClaudeCodeEngine } from "@vgent/engines";
 import { splitProviderModelSpec, type ProviderConfig } from "@vgent/providers";
-import type { TextStreamPart, Tool, ToolSet } from "ai";
+import type { Tool, ToolSet } from "ai";
 import { BadRequestError, TurnResumeFailedError } from "../errors.js";
 import { createProviderStore } from "../store/providers.js";
 import { createSettingsStore } from "../store/settings.js";
 import type { EngineDescriptor } from "./capabilities.js";
 import { trackClaudeSteers } from "./claude-steer.js";
 import { trackClaudeUsage } from "./account-usage.js";
-import { stripDeniedApprovalResults } from "./harness-messages.js";
+import { createHarnessRunner } from "./harness-runner.js";
 import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from "./registry.js";
 import { DEFAULT_ACCOUNT, splitAccountSpec } from "../accounts/spec.js";
 import { copilotRouteFor, type CopilotRoute } from "./copilot.js";
@@ -277,99 +276,14 @@ export function createClaudeCodeEngineFactory(accounts?: EngineAccounts): Engine
         throw new TurnResumeFailedError("服务重启后未能恢复这一轮，请重新发送", { cause: error });
       });
 
-      let ended = false;
-      /** The first `stream()` after an attach continues the frozen turn instead of starting one. */
-      let pendingContinuation = continueFrom != null;
-
-      return {
-        hasUnfinishedTurn: () => engine.session.hasUnfinishedTurn(),
-
-        async stream({ messages, abortSignal }) {
-          // A denied approval reaches the harness as an approval continuation,
-          // never as the synthetic result `convertToModelMessages` pairs it
-          // with — see `stripDeniedApprovalResults`. Both paths below collect
-          // their continuations from this array, so it is sanitized once here.
-          const harnessMessages = stripDeniedApprovalResults(messages);
-          if (pendingContinuation) {
-            pendingContinuation = false;
-            // The session was created from `continueFrom`, so its turn is
-            // already in flight inside the bridge: there is no prompt to send,
-            // only the answers the client just posted. They are the same
-            // trailing `role: 'tool'` parts `stream()` would have picked out.
-            const result = await engine.harnessAgent.continueStream({
-              session: engine.session,
-              toolApprovalContinuations: collectHarnessAgentToolApprovalContinuations({ messages: harnessMessages }),
-              toolResultContinuations: collectHarnessAgentToolResultContinuations({ messages: harnessMessages }),
-              abortSignal,
-            });
-            return { stream: trackClaudeUsage(trackClaudeSteers(result.stream as ReadableStream<TextStreamPart<ToolSet>>, ctx.steerApplied), reportUsage) };
-          }
-          // The whole converted history goes in on purpose. The harness session
-          // owns its own native history and collapses the array to its last
-          // `role: 'user'` message, but an approval continuation needs the
-          // matching `tool-approval-request` from the prior assistant message
-          // to still be in the array to resolve its approval id.
-          // `options: undefined` is required by the call-options generic; this agent has no `callOptionsSchema`.
-          const result = await engine.harnessAgent.stream({
-            session: engine.session,
-            messages: harnessMessages,
-            abortSignal,
-            options: undefined,
-          });
-          return { stream: trackClaudeUsage(trackClaudeSteers(result.stream as ReadableStream<TextStreamPart<ToolSet>>, ctx.steerApplied), reportUsage) };
-        },
-
-        // 插话: the harness's own API. It throws when the turn is already over,
-        // which the run manager reads as「排队吧」.
-        steer: (text, messageId) => engine.harnessAgent.experimental_steer({ session: engine.session, text, messageId }),
-
-        async destroy() {
-          if (ended) return;
-          ended = true;
-          await engine.dispose().catch((error) => ctx.log.warn(`销毁 harness session 失败 (thread ${ctx.thread.id})`, error));
-          await cua?.close();
-        },
-
-        async suspend() {
-          if (ended) throw new Error(`Claude Code 引擎已经结束，无法挂起 (thread ${ctx.thread.id})`);
-          // The handle is detached by `suspendTurn()` itself, so nothing may
-          // stop or destroy it afterwards — that would take the bridge down
-          // with the turn we just froze.
-          const continueTurn = await engine.suspend();
-          await cua?.close();
-          ended = true;
-          return {
-            version: 1,
-            sessionId: ctx.thread.id,
-            // Kept alongside: if the bridge is gone by the time someone
-            // answers, the thread still has a finished turn to restart from.
-            ...(ctx.harnessState?.resumeFrom != null ? { resumeFrom: ctx.harnessState.resumeFrom } : {}),
-            continueFrom: continueTurn,
-            updatedAt: new Date().toISOString(),
-          };
-        },
-
-        async finish() {
-          if (ended) return;
-          ended = true;
-          try {
-            const state = await engine.stop();
-            // A finished turn supersedes any suspended one: the harness file
-            // must not keep pointing at a bridge this `stop()` just killed.
-            await ctx.saveHarnessState({
-              version: 1,
-              sessionId: ctx.thread.id,
-              resumeFrom: state,
-              updatedAt: new Date().toISOString(),
-            });
-          } catch (error) {
-            ctx.log.warn(`保存 harness resume 状态失败 (thread ${ctx.thread.id})`, error);
-            await engine.dispose().catch(() => {});
-          } finally {
-            await cua?.close();
-          }
-        },
-      };
+      return createHarnessRunner({
+        engine,
+        ctx,
+        label: "Claude Code",
+        continuing: continueFrom != null,
+        transform: (stream) => trackClaudeUsage(trackClaudeSteers(stream, ctx.steerApplied), reportUsage),
+        ...(cua != null ? { cleanup: () => cua.close() } : {}),
+      });
     },
   };
 }

@@ -15,6 +15,7 @@ import { ConflictError } from "./errors.js";
 import type { Logger, ThreadStatus } from "./types.js";
 import { silentLogger } from "./types.js";
 import { reclaimWorktree } from "./workspace.js";
+import type { RunManager } from "./runs.js";
 
 export const DEFAULT_WORKTREE_MAX_COUNT = 25;
 
@@ -30,6 +31,7 @@ export interface EnforceWorktreeLimitOptions {
   /** A task just made or restored: skipping the dirty ones must not land on it. */
   keep?: string;
   log?: Logger;
+  withIdleThread: RunManager["withIdleThread"];
 }
 
 /** Reclaims clean worktrees oldest-first until the number of live ones is within the cap. */
@@ -50,21 +52,24 @@ export async function enforceWorktreeLimit(options: EnforceWorktreeLimitOptions)
   let reclaimed = 0;
   for (const candidate of candidates) {
     if (count <= max) break;
-    const thread = await threads.get(candidate.id);
-    if (thread?.workspace == null || thread.workspace.reclaimed === true || thread.transition != null ||
-      LIVE.includes(thread.status) || thread.restartRecovery != null) continue;
-    // A 无项目 task never has a worktree, so the stored projects are all there is to look in.
-    const project = await projects.get(thread.projectId);
-    if (project == null) continue;
     try {
-      const { snapshotPath } = await reclaimWorktree({ dataDir, project, thread });
-      await threads.update(thread.id, { workspace: { ...thread.workspace, reclaimed: true, snapshotPath } });
-      log.info(`worktree 超过上限 ${max}，已回收 ${thread.title}`);
+      const removed = await options.withIdleThread(candidate.id, "回收工作目录", async () => {
+        const thread = await threads.get(candidate.id);
+        if (thread?.workspace == null || thread.workspace.reclaimed === true || thread.transition != null ||
+          LIVE.includes(thread.status) || thread.restartRecovery != null) return false;
+        const project = await projects.get(thread.projectId);
+        if (project == null) return false;
+        const { snapshotPath } = await reclaimWorktree({ dataDir, project, thread });
+        await threads.update(thread.id, { workspace: { ...thread.workspace, reclaimed: true, snapshotPath } });
+        log.info(`worktree 超过上限 ${max}，已回收 ${thread.title}`);
+        return true;
+      });
+      if (!removed) continue;
       count -= 1;
       reclaimed += 1;
     } catch (error) {
-      if (error instanceof ConflictError && error.code === "archive_needs_confirmation") log.info(`worktree 有没提交的改动，不自动回收: ${thread.title}`);
-      else log.warn(`回收 worktree 失败: ${thread.title}`, error);
+      if (error instanceof ConflictError && error.code === "archive_needs_confirmation") log.info(`worktree 有没提交的改动，不自动回收: ${candidate.title}`);
+      else if (!(error instanceof ConflictError && ["thread_running", "thread_busy", "thread_compacting", "thread_transitioning"].includes(error.code))) log.warn(`回收 worktree 失败: ${candidate.title}`, error);
     }
   }
   return reclaimed;

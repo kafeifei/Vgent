@@ -25,6 +25,19 @@ import { createThreadStore, type ThreadStore } from "./store/threads.js";
 import type { ChangeStats, HarnessState, Project, ThreadMessageMetadata, ThreadRecord } from "./types.js";
 import { startSetup } from "./worktree-setup.js";
 
+/**
+ * The task's worktree, or a failure right here. A task whose worktree was never
+ * made (the POST failed, or timed out under load) must not fall back to "" —
+ * `join("", …)` and `cwd: ""` are the real checkout, and on 2026-10-08 a test
+ * doing exactly that committed in the repository this file lives in.
+ */
+function workspaceOf(thread: { workspace?: { path: string } | undefined }): string {
+  const path = thread.workspace?.path;
+  if (path == null || path === "") throw new Error("任务没有 worktree，测试不能退回当前目录");
+  return path;
+}
+
+
 const execFileAsync = promisify(execFile);
 const hasGit = spawnSync("git", ["--version"]).status === 0;
 
@@ -1204,7 +1217,7 @@ describe.skipIf(!hasGit)("回收 worktree", () => {
     const app = makeApp(dir, createEngine().factory);
     const project = (await (await postJson(app, "/api/projects", { repoPath: repo })).json()) as Project;
     const thread = (await (await postJson(app, "/api/threads", { projectId: project.id, engine: "claude-code", workspace: "worktree" })).json()) as ThreadRecord;
-    const path = thread.workspace?.path ?? "";
+    const path = workspaceOf(thread);
     expect(path).not.toBe("");
     const store = createThreadStore(dir);
 

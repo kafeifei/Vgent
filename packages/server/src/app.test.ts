@@ -119,6 +119,18 @@ async function gitRepo(): Promise<string> {
   return repo;
 }
 
+/**
+ * The task's worktree, or a failure right here. A task whose worktree was never
+ * made (the POST failed, or timed out under load) must not fall back to "" —
+ * `join("", …)` and `cwd: ""` are the real checkout, and on 2026-10-08 a test
+ * doing exactly that committed in the repository this file lives in.
+ */
+function workspaceOf(thread: { workspace?: { path: string } | undefined }): string {
+  const path = thread.workspace?.path;
+  if (path == null || path === "") throw new Error("任务没有 worktree，测试不能退回当前目录");
+  return path;
+}
+
 const auth = { authorization: `Bearer ${TOKEN}` };
 
 function request(app: VgentApp, path: string, init?: RequestInit & { headers?: Record<string, string> }): Promise<Response> {
@@ -945,7 +957,7 @@ describe("createApp", () => {
     ).json()) as ThreadRecord;
 
     expect(thread.workspace).toMatchObject({ mode: "worktree", branch: `vgent/${thread.id.slice(0, 8)}` });
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
     expect(workspacePath).toContain(join("worktrees", thread.id));
     expect((await stat(workspacePath)).isDirectory()).toBe(true);
     // The summary the web reads carries it too.
@@ -978,7 +990,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
 
     // Everything the task did: a commit of its own, plus an untracked file.
     await writeFile(join(workspacePath, "tracked.txt"), "line1\nline2\n提交过的\n");
@@ -1009,7 +1021,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
     await writeFile(join(workspacePath, "tracked.txt"), "line1\nline2\n加一行\n");
 
     const status = (await (await request(app, `/api/threads/${thread.id}/integration`)).json()) as {
@@ -1040,7 +1052,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const work = thread.workspace?.path ?? "";
+    const work = workspaceOf(thread);
 
     // Both sides rewrote the same line, and the task added a file of its own.
     await writeFile(join(work, "tracked.txt"), "任务写的\nline2\n");
@@ -1087,7 +1099,7 @@ describe("createApp", () => {
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
 
-    await writeFile(join(thread.workspace?.path ?? "", "tracked.txt"), "line1\nline2\n任务加的\n");
+    await writeFile(join(workspaceOf(thread), "tracked.txt"), "line1\nline2\n任务加的\n");
     await postJson(app, `/api/threads/${thread.id}/integrate`, { action: "apply", conflicts: "markers" });
     const pr = { url: "https://github.com/acme/repo/pull/9", kind: "pr" as const, number: 9, at: new Date().toISOString() };
     await store.update(thread.id, { pr });
@@ -1188,7 +1200,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
     const record = async () => (await (await request(app, `/api/threads/${thread.id}`)).json()) as ThreadRecord;
 
     const beforeViewing = await record();
@@ -1212,7 +1224,7 @@ describe("createApp", () => {
       await postJson(first, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
     // A task that never ran a turn under M1 has no `changeStats` at all.
-    await writeFile(join(thread.workspace?.path ?? "", "新文件.txt"), "一行\n");
+    await writeFile(join(workspaceOf(thread), "新文件.txt"), "一行\n");
     expect(((await (await request(first, `/api/threads/${thread.id}`)).json()) as ThreadRecord).changeStats).toBeUndefined();
 
     const second = makeApp(dir);
@@ -1237,7 +1249,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    await writeFile(join(thread.workspace?.path ?? "", "tracked.txt"), "line1\nline2\n改了\n");
+    await writeFile(join(workspaceOf(thread), "tracked.txt"), "line1\nline2\n改了\n");
 
     // The turn is parked on an approval: no run entry, but the engine is alive.
     await createThreadStore(dir).update(thread.id, { status: "awaiting-approval" });
@@ -1251,7 +1263,7 @@ describe("createApp", () => {
     expect(await archive.json()).toMatchObject({ error: { code: "thread_running" } });
 
     // And nothing was committed behind its back.
-    expect((await execFileAsync("git", ["log", "--oneline"], { cwd: thread.workspace?.path ?? "" })).stdout.trim().split("\n")).toHaveLength(1);
+    expect((await execFileAsync("git", ["log", "--oneline"], { cwd: workspaceOf(thread) })).stdout.trim().split("\n")).toHaveLength(1);
     // 删除 stops the run first, so it is still allowed.
     expect((await request(app, `/api/threads/${thread.id}`, { method: "DELETE" })).status).toBe(204);
   });
@@ -1263,7 +1275,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
     await writeFile(join(workspacePath, "未提交.txt"), "任务留下的\n");
 
     const patch = (body: unknown) => request(app, `/api/threads/${thread.id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -1343,7 +1355,7 @@ describe("createApp", () => {
     expect(archived.transition).toBeUndefined();
     expect(archived.archivedAt).toBe(during.archivedAt);
     expect(archived.workspace?.reclaimed).toBe(true);
-    await expect(stat(thread.workspace?.path ?? "")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(workspaceOf(thread))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("归档没做成：任务退回原处，worktree 原样还在", async () => {
@@ -1357,7 +1369,7 @@ describe("createApp", () => {
     const thread = (await (
       await postJson(app, "/api/threads", { projectId: project.id, workspace: "worktree" })
     ).json()) as ThreadRecord;
-    const workspacePath = thread.workspace?.path ?? "";
+    const workspacePath = workspaceOf(thread);
     await writeFile(join(workspacePath, "未提交.txt"), "任务留下的\n");
 
     const failed = await request(app, `/api/threads/${thread.id}`, { method: "PATCH", body: JSON.stringify({ archived: true, preserveChanges: true }) });
@@ -1392,7 +1404,7 @@ describe("createApp", () => {
     expect(record?.transition).toBeUndefined();
     expect(record?.archivedAt).toEqual(expect.any(String));
     expect(record?.workspace?.reclaimed).toBe(true);
-    await expect(stat(thread.workspace?.path ?? "")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(workspaceOf(thread))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("没确认的脏归档做到一半进程退了：重启后退回原处，确认过的照常做完", async () => {
@@ -1404,7 +1416,7 @@ describe("createApp", () => {
       (await (await postJson(first, "/api/threads", { projectId: project.id, workspace: "worktree" })).json()) as ThreadRecord;
     const unconfirmed = await create();
     const confirmed = await create();
-    for (const thread of [unconfirmed, confirmed]) await writeFile(join(thread.workspace?.path ?? "", "未提交.txt"), "任务留下的\n");
+    for (const thread of [unconfirmed, confirmed]) await writeFile(join(workspaceOf(thread), "未提交.txt"), "任务留下的\n");
     // A move recorded before the receipt existed, and one that carries it.
     const store = createThreadStore(dir);
     await store.update(unconfirmed.id, { archivedAt: new Date().toISOString(), transition: "archiving" });
@@ -1422,7 +1434,7 @@ describe("createApp", () => {
     const back = await settled(unconfirmed.id);
     expect(back.archivedAt).toBeUndefined();
     expect(back.workspace?.reclaimed).toBeUndefined();
-    expect(await readFile(join(unconfirmed.workspace?.path ?? "", "未提交.txt"), "utf8")).toBe("任务留下的\n");
+    expect(await readFile(join(workspaceOf(unconfirmed), "未提交.txt"), "utf8")).toBe("任务留下的\n");
     const done = await settled(confirmed.id);
     expect(done.archivedAt).toEqual(expect.any(String));
     expect(done.workspace?.reclaimed).toBe(true);

@@ -170,6 +170,49 @@ describe("the workbench's actions", () => {
   });
 });
 
+describe("从侧栏移除", () => {
+  const other = { id: "p2", name: "freecode", repoPath: "/other", createdAt: NOON } as Project;
+
+  it("leaves the removed project behind: its task off the screen, the next task in a project that is listed", async () => {
+    const remote = server();
+    remote.answers.set("DELETE /projects/p2", { status: 204 });
+    const mine = thread("t1", "idle", NOON, { projectId: "p2" });
+    const bench = await mount({ threads: [mine], projects: [project, other] });
+    await bench.tree.act(() => bench.now().actions.selectThread("t1"));
+    expect(bench.now().activeProjectId).toBe("p2");
+
+    await bench.tree.act(() => bench.now().actions.removeProject("p2"));
+    await sync();
+    await bench.push({ threads: [], projects: [project] });
+    expect(bench.now().selectedThreadId).toBeNull();
+    expect(bench.now().activeProjectId).toBe("p1");
+    expect(bench.toasts()).toEqual(["已从侧栏移除"]);
+  });
+
+  it("stops offering a picked project that another window took off the sidebar, and takes it back when it returns", async () => {
+    server();
+    const bench = await mount({ threads: [], projects: [project, other] });
+    await bench.tree.act(() => bench.now().actions.openProject("p2"));
+    expect(bench.now().activeProjectId).toBe("p2");
+
+    await bench.push({ threads: [], projects: [project] });
+    expect(bench.now().activeProjectId).toBe("p1");
+    await bench.push({ threads: [], projects: [project, other] });
+    expect(bench.now().activeProjectId).toBe("p2");
+  });
+
+  it("says why when the server refuses, and changes nothing", async () => {
+    const remote = server();
+    remote.answers.set("DELETE /projects/p2", refusal(409, "project_busy", "项目里还有任务在进行，先处理或停止"));
+    const bench = await mount({ threads: [], projects: [project, other] });
+    await bench.tree.act(() => bench.now().actions.openProject("p2"));
+    await bench.tree.act(() => bench.now().actions.removeProject("p2"));
+    await sync();
+    expect(bench.now().activeProjectId).toBe("p2");
+    expect(bench.toasts()).toEqual(["项目里还有任务在进行，先处理或停止"]);
+  });
+});
+
 describe("删除任务", () => {
   it("leaves the reader where they are when they opened another task while the delete was on its way", async () => {
     const remote = server();

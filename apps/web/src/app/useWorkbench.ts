@@ -141,8 +141,11 @@ export function useWorkbench(token: string) {
 
   const thread = state.threads.find((entry) => entry.id === selectedThreadId) ??
     (justCreated?.id === selectedThreadId ? justCreated : undefined);
-  // A selected thread always wins over the manual project pick.
-  const activeProjectId = thread?.projectId ?? projectId ?? state.projects[0]?.id ?? null;
+  // A selected thread always wins over the manual project pick. A pick that is
+  // no longer listed — taken off the sidebar in another window — gives way to
+  // one that is, or a new task would be sent to a project the server refuses.
+  const pickedProjectId = projectId != null && (isNoProject(projectId) || state.projects.some((entry) => entry.id === projectId)) ? projectId : null;
+  const activeProjectId = thread?.projectId ?? pickedProjectId ?? state.projects[0]?.id ?? null;
   /**
    * What the callbacks in `actions` need to know at the moment they run. That
    * object is one for the life of the workbench — the sidebar, the composer and

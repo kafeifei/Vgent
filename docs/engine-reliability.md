@@ -24,7 +24,8 @@
 
 - 全局 `~/.agents/AGENTS.md` 和仓库的 `AGENTS.md` 在每轮加载；项目规则入库，worktree 自带。仓库里（含子目录）的 `AGENTS.md` 是指向仓库之外的符号链接时不读，免得把别处的文件贴进提示词发给模型提供商；指向仓库之内的照常，`~/.agents/AGENTS.md` 不受此限。访问过的子目录规则在下一步重新读取，附带路径作用域，兄弟目录规则互不扩张。模型仍须在修改前读取相关文件和规则。
 - 子代理继承项目指令、权限和允许根；父任务的计划跟在交给它的任务消息里。读到子目录时，该目录的规则随读取结果返回。其结果包含任务 ID、完成/未完成/失败/取消、停止原因、摘要、完整报告和转录引用；`resume_task_id` 可以继续同类型子任务。
-- 子代理长报告尝试做有界摘要；摘要失败明确标记未完成并保留详情。没有最终报告不视为完成。子任务返回 `completed` 仅说明正常交回报告，父代理还要核对目标和证据。
+- 子代理有步数上限（2026-11-14）：`explore` 150 步、`coder` 300 步，原来 30 / 60。最后一步不带工具，只交接已核实的进展和剩余工作，结果记为未完成、停止原因 `budget`。主代理默认没有上限，见上一节。
+- 子代理的最终报告要求 12000 字符以内，超过 16000 字符时再调一次模型做摘要（2026-11-14，原来 3000 / 4000；摘要输出上限相应从 1000 token 提到 4000）。摘要失败或摘要后仍超长，掐头去尾、明确标记未完成并保留详情文件。没有最终报告不视为完成。子任务返回 `completed` 仅说明正常交回报告，父代理还要核对目标和证据。
 - 新记忆分用户约定、事实和推断。用户约定必须逐字引用用户在本任务里说过的话，工具在用户消息里找到这句并记下消息 ID，正文保存原话；推断不构成授权。修改保存来源、项目作用域、前版哈希和历史备份。历史插话在下轮也可作为来源；当前轮刚插入的话要到下一轮才查得到。
 
 ## 上下文与 provider
@@ -39,6 +40,6 @@
 
 任务计划在 thread record；回合诊断在 user message metadata。运行中的回合另有 `threads/<id>.live.jsonl`，只存上次整份写入之后变了的消息片段，回合结束时并回 thread record 并删除（见 architecture.md 的「持久化」）。`<dataDir>/outputs/<threadId>/` 保存命令输出、上下文归档、压缩缓存和 `child-<taskId>.json` / 报告。项目记忆的前版在 `<memoryDir>/.history/`。原始记录可能包含用户文件内容，默认私有文件权限；本次不自动清理用户历史或输出。
 
-确定性回归在 `mutations.test.ts`、`reliability.test.ts`、`subagents.test.ts`、`anthropic-cache.test.ts`、`queue-durability.test.ts`、`engine-reliability.test.ts`，并运行现有三个引擎的共享 server 套件。包括真实生产 factory 跑过 100 步直到模型作答、文件竞态、队列崩溃窗口、作用域实际请求、记忆原话、压缩预算、子代理恢复，以及 Anthropic 协议请求体上的缓存断点。
+确定性回归在 `mutations.test.ts`、`reliability.test.ts`、`subagents.test.ts`、`anthropic-cache.test.ts`、`queue-durability.test.ts`、`engine-reliability.test.ts`，并运行现有三个引擎的共享 server 套件。包括真实生产 factory 跑过 100 步直到模型作答、文件竞态、队列崩溃窗口、作用域实际请求、记忆原话、压缩预算、子代理恢复、子代理跑满 150 / 300 步后的交接，以及 Anthropic 协议请求体上的缓存断点。
 
 `packages/engine/scripts/engine-eval.mts` 是显式启用的真实模型回归，默认 10 个隔离任务、每个 3 次，每例最多 8 步、90 秒、12 次模型尝试，每快照最多 240 次尝试。需要 `VGENT_LIVE_EVAL=1`、`VGENT_EVAL_OUTPUT`，可指定模型、版本和场景；使用测试的源码 alias tsconfig 执行。原 session 仅作场景依据，不重放其中命令。结果中的 `pass` 只代表文件断言；报告必须同时检查最终文本、错误、停止原因及工具证据，不得据此宣称通用任务胜率或与 Codex 引擎等价。

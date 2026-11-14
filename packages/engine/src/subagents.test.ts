@@ -252,10 +252,13 @@ describe("summarizeSubagentMessage", () => {
   });
 
   it("truncates a long summary and marks it", () => {
-    const message = { id: "m", role: "assistant", parts: [{ type: "text", text: "x".repeat(5000) }] } as UIMessage;
+    const message = { id: "m", role: "assistant", parts: [{ type: "text", text: "x".repeat(20_000) }] } as UIMessage;
     const summary = summarizeSubagentMessage(message);
-    expect(summary.length).toBeLessThan(5000);
+    expect(summary.length).toBeLessThan(17_000);
     expect(summary).toContain("摘要已截断");
+    // A report within the 16000-character limit reaches the parent whole.
+    const whole = { id: "m", role: "assistant", parts: [{ type: "text", text: "x".repeat(16_000) }] } as UIMessage;
+    expect(summarizeSubagentMessage(whole)).toBe("x".repeat(16_000));
   });
 });
 
@@ -264,7 +267,7 @@ describe("child result contract", () => {
     const child = new MockLanguageModelV3({
       doStream: {
         stream: simulateReadableStream({
-          chunks: textStep("details ".repeat(1500) + "RISK: migration is still pending"),
+          chunks: textStep("details ".repeat(2500) + "RISK: migration is still pending"),
           chunkDelayInMs: null,
           initialDelayInMs: null,
         }),
@@ -291,10 +294,12 @@ describe("child result contract", () => {
       output = value;
     const result = JSON.parse(summarizeSubagentMessage(output));
     expect(result.summary).toContain("RISK: migration is still pending");
-    expect(result.summary.length).toBeLessThan(4000);
+    expect(result.summary.length).toBeLessThan(16_000);
+    expect(child.doGenerateCalls).toHaveLength(1);
+    expect(child.doGenerateCalls[0]!.maxOutputTokens).toBe(4000);
     expect(typeof result.details).toBe("string");
     const { readFile } = await import("node:fs/promises");
-    expect((await readFile(result.details, "utf8")).length).toBeGreaterThan(10000);
+    expect((await readFile(result.details, "utf8")).length).toBeGreaterThan(20_000);
     expect(JSON.stringify(child.doStreamCalls[0]!.prompt)).toContain("ROOT_CONSTRAINT_SENTINEL");
   });
   it("marks an empty final reply incomplete, even though the tool produced a transcript", async () => {
@@ -306,6 +311,43 @@ describe("child result contract", () => {
     ) as AsyncIterable<UIMessage>)
       output = value;
     expect(JSON.parse(summarizeSubagentMessage(output))).toMatchObject({ status: "incomplete", stopReason: "empty" });
+  });
+  it.each([
+    ["explore", 150],
+    ["coder", 300],
+  ] as const)("lets %s run %i steps, the last one a hand-off without tools", { timeout: 60_000 }, async (kind, cap) => {
+    let calls = 0;
+    const child = new MockLanguageModelV3({
+      // A model that never stops by itself: it searches for as long as it is offered a tool.
+      doStream: async (options) => ({
+        stream: simulateReadableStream({
+          chunks:
+            (options.tools ?? []).length === 0
+              ? textStep("Stopped at the cap; the search is unfinished.")
+              : toolCallStep(`call-${calls++}`, "glob", { pattern: "*.txt" }),
+          chunkDelayInMs: null,
+          initialDelayInMs: null,
+        }),
+      }),
+    });
+    const tools = createSubagentTools({ model: child, repoPath, permissionMode: "allow-reads" });
+    const execute = tools[kind]!.execute as (input: unknown, options: unknown) => AsyncIterable<UIMessage>;
+    let output: UIMessage | undefined;
+    for await (const value of execute(kind === "explore" ? { prompt: "Keep searching" } : { task: "Keep searching" }, { toolCallId: "child", messages: [] }))
+      output = value;
+    expect(child.doStreamCalls).toHaveLength(cap);
+    expect(calls).toBe(cap - 1);
+    const [first, beforeLast, last] = [child.doStreamCalls[0]!, child.doStreamCalls.at(-2)!, child.doStreamCalls.at(-1)!];
+    expect(JSON.stringify(first.prompt[0])).toContain("Keep the final report under 12000 characters");
+    expect((beforeLast.tools ?? []).length).toBeGreaterThan(0);
+    expect(JSON.stringify(beforeLast.prompt[0])).not.toContain("Budget exhausted");
+    expect(last.tools ?? []).toEqual([]);
+    expect(JSON.stringify(last.prompt[0])).toContain("Budget exhausted: make no more tool calls.");
+    expect(JSON.parse(summarizeSubagentMessage(output))).toMatchObject({
+      status: "incomplete",
+      stopReason: "budget",
+      summary: "Stopped at the cap; the search is unfinished.",
+    });
   });
 });
 

@@ -33,10 +33,12 @@ import {
 } from "ai";
 import { z } from "zod";
 
-const EXPLORE_MAX_STEPS = 30;
-const CODER_MAX_STEPS = 60;
-/** How much of the child's closing text the parent model gets to see. */
-const SUMMARY_MAX_CHARS = 4000;
+const EXPLORE_MAX_STEPS = 150;
+const CODER_MAX_STEPS = 300;
+/** What the child is asked to keep its closing report under. */
+const REPORT_TARGET_CHARS = 12_000;
+/** How much of the child's closing text the parent model gets to see; a longer report is condensed by a second call. */
+const SUMMARY_MAX_CHARS = 16_000;
 /**
  * How often a child's streaming text refreshes the live transcript. Every
  * snapshot is a full copy of the child's transcript that the server relays to
@@ -68,7 +70,7 @@ what you changed, in which files, how you verified it, and anything left open. N
 export interface CreateSubagentToolsOptions extends AgentSetupOptions {
   model: LanguageModel;
   providers?: readonly ProviderConfig[] | undefined;
-  /** Defaults to 30 for explore and 60 for coder. */
+  /** Defaults to 150 for explore and 300 for coder; the last step is a hand-off without tools. */
   maxSteps?: number;
   contextTokenBudget?: number;
   taskContext?: () => string;
@@ -91,7 +93,7 @@ export function summarizeSubagentMessage(message: UIMessage | undefined): string
   if (result) return JSON.stringify(result);
   const text = message?.parts.findLast((part) => part.type === "text")?.text.trim();
   if (!text) return "子代理没有返回文本。状态未知，不能视为完成。";
-  return text.length <= SUMMARY_MAX_CHARS ? text : `${text.slice(0, 2000)}\n…（历史摘要已截断，完成状态未知）…\n${text.slice(-2000)}`;
+  return text.length <= SUMMARY_MAX_CHARS ? text : `${text.slice(0, SUMMARY_MAX_CHARS / 2)}\n…（历史摘要已截断，完成状态未知）…\n${text.slice(-SUMMARY_MAX_CHARS / 2)}`;
 }
 
 async function* streamChild(
@@ -121,7 +123,7 @@ async function* streamChild(
     ...(kind === "explore" ? { allowedTools: ["read", "grep", "glob"] } : {}),
     role: [
       kind === "coder" ? CODER_INSTRUCTIONS : EXPLORE_INSTRUCTIONS,
-      "Keep the final report under 3000 characters: findings/changes, evidence, risks, unfinished work. State limitations explicitly.",
+      `Keep the final report under ${REPORT_TARGET_CHARS} characters: findings/changes, evidence, risks, unfinished work. State limitations explicitly.`,
     ].filter(Boolean).join("\n\n"),
     canExecute: () => !closing,
   });
@@ -259,7 +261,8 @@ async function* streamChild(
         model: options.model,
         instructions: SUMMARY_INSTRUCTIONS,
         prompt: summary,
-        maxOutputTokens: 1000,
+        // Room for a summary as long as the parent is allowed to read.
+        maxOutputTokens: SUMMARY_MAX_CHARS / 4,
         maxRetries: 0,
         ...(abortSignal ? { abortSignal } : {}),
       });
@@ -282,7 +285,8 @@ async function* streamChild(
   }
   if (summary.length > SUMMARY_MAX_CHARS) {
     summaryComplete = false;
-    summary = `${summary.slice(0, 1900)}\n[Report abbreviated; read details before deciding completion]\n${summary.slice(-1900)}`;
+    const half = SUMMARY_MAX_CHARS / 2 - 100;
+    summary = `${summary.slice(0, half)}\n[Report abbreviated; read details before deciding completion]\n${summary.slice(-half)}`;
   }
   const status: ChildResult["status"] = abortSignal?.aborted
     ? "cancelled"

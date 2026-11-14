@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project, ThreadStatus, ThreadSummary } from "@/lib/types";
 import { renderHook, type HookHandle } from "@/lib/testing/renderHook";
-import { groupThreads, needsReview, useGroupedThreads, type Grouping } from "./grouping";
+import { groupThreads, holdsProject, needsReview, useGroupedThreads, type Grouping } from "./grouping";
 
 const NOW = Date.parse("2026-09-17T12:00:00.000Z");
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -61,6 +61,17 @@ describe("groupThreads", () => {
       ["待处理", 2],
       ["已完成", 1],
     ]);
+  });
+
+  it("从侧栏移除 is held back by a task that is at work, waiting, moving or queued", () => {
+    const idle = thread("t8", "p1", "idle", ago(HOUR));
+    expect(holdsProject(idle)).toBe(false);
+    expect(holdsProject({ ...idle, status: "error" })).toBe(false);
+    expect(holdsProject({ ...idle, archivedAt: ago(HOUR) })).toBe(false);
+    for (const status of ["running", "awaiting-approval", "awaiting-input"] as const) expect(holdsProject({ ...idle, status })).toBe(true);
+    expect(holdsProject({ ...idle, transition: "archiving" })).toBe(true);
+    expect(holdsProject({ ...idle, workspaceState: "creating" })).toBe(true);
+    expect(holdsProject({ ...idle, queue: [{ id: "q1" }] } as ThreadSummary)).toBe(true);
   });
 
   it("待验收: idle, has changes, nothing decided yet", () => {

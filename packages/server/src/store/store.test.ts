@@ -276,6 +276,23 @@ describe("createProjectStore / createSettingsStore", () => {
     expect((await createProjectStore(dir).list()).map((entry) => entry.id)).toEqual([project.id]);
   });
 
+  it("keeps a removed project out of the list across reopens, until its folder is opened again", async () => {
+    const dataDir = await tempDir();
+    const store = createProjectStore(dataDir);
+    const project = await store.create({ repoPath: await tempDir() });
+
+    await store.remove(project.id);
+    await expect(store.remove(project.id)).rejects.toMatchObject({ status: 404 });
+    const reopened = createProjectStore(dataDir);
+    expect(await reopened.list()).toEqual([]);
+    expect([...(await reopened.removedIds())]).toEqual([project.id]);
+    expect(await reopened.get(project.id)).toMatchObject({ id: project.id, repoPath: project.repoPath });
+
+    const back = await reopened.create({ repoPath: project.repoPath });
+    expect(back).toEqual(project);
+    expect((await createProjectStore(dataDir).list()).map((entry) => entry.id)).toEqual([project.id]);
+  });
+
   it("registers a plain non-git folder as itself, without a note", async () => {
     const dataDir = await tempDir();
     const plain = await tempDir();

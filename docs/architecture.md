@@ -136,6 +136,8 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 
 - **生命周期边界**：`thread-lifecycle.ts` 统一占用一个任务；`runs.ts` 的待启动、运行、等待人和收尾状态与宿主操作互斥。回收/恢复工作目录、归档、收口、恢复检查点、还原文件和压缩都要先占用，再读取最新任务，持有到文件操作及记录保存完成。队列和自动继续遇到占用先保留，释放后再调度。`workspace-lifecycle.ts` 管归档/恢复的持久状态、失败回退和启动恢复，HTTP 路由负责入参和响应。
 
+- **从侧栏移除项目**（2026-11-14）：`DELETE /api/projects/:id` 不删记录，只在 `projects.json` 里给项目记 `removedAt`；项目下有任务在进行时 409 `project_busy`。`ProjectStore.list()` 只给没移除的，`get()` 仍给全部（被移除项目的任务照样要用它回收 worktree），`removedIds()` 给被移除的 id；`/api/state` 和 `GET /api/threads` 用它滤掉这些项目的任务，按 id 取单个任务不受影响，往被移除的项目里建任务 404。`create()` 遇到同一路径的已移除项目就清掉 `removedAt` 原样返回。界面入口在 `Sidebar.tsx` 的 `ProjectRow`，能否移除的判断是 `grouping.ts` 的 `holdsProject`。
+
 - **工作目录在 Vgent 之外被删**（2026-11-14）：worktree 目录不在了而记录没说已回收时，`reclaimWorktree` 按 Git 里还剩的东西记一份可恢复的清单（worktree 登记 → 任务分支 → 起点锚点 `refs/vgent/tasks/<id>`，都没有才报 `workspace_missing`），没提交的改动随目录丢了。启动时（`reclaimMissingWorktrees`，排在上限回收之前）和发消息前（`runs.ts`）各查一次，查到就把任务记成已回收，发消息得到 409 `workspace_reclaimed`；归档这种任务也因此能成。项目文件夹本身不在时发消息得到 409 `project_path_missing`。不查的话引擎会在不存在的目录里启动，Node 把它报成 `spawn <引擎二进制> ENOENT`。
 - **harness 会话**：Claude Code 和 OpenCode 共用 `engines/harness-runner.ts` 的续跑、挂起、结束与清理；模型路由、认证、用量统计和流转换留在各自适配器。原生 Codex app-server 与自研引擎继续使用自己的生命周期。
 - **索引恢复**：任务正文是持久化的事实来源，`threads/index.json` 只是摘要索引；每次启动都核对正文并按需重建，修复正文与索引两次原子写之间中断造成的新增遗漏、旧状态或删除残留。

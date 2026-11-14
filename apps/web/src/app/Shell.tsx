@@ -199,6 +199,7 @@ export function Shell({ token }: { token: string }) {
           onOpenSettings={openSettings}
           onToggle={actions.toggleLeft}
           onOpenProject={actions.openProject}
+          onRemoveProject={actions.removeProject}
           onOpenFolder={actions.openFolder}
           onPickFolder={actions.pickFolder}
           settingsOpen={settingsOpen}

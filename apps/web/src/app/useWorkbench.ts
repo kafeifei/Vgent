@@ -298,6 +298,20 @@ export function useWorkbench(token: string) {
         selectThread(null);
         setGrouping("project");
       },
+      // 从侧栏移除: nothing is deleted, so there is nothing to confirm. What is
+      // on screen is asked for when the server has answered, as 删除任务 does.
+      removeProject: (id: string) => {
+        void client.deleteProject(id).then(
+          () => {
+            const { thread } = latest.current;
+            if (thread?.projectId === id) selectThread(null);
+            setProjectId((current) => (current === id ? null : current));
+            setJustAddedProject((current) => (current?.id === id ? null : current));
+            toast("已从侧栏移除");
+          },
+          (error: Error) => toast(error.message),
+        );
+      },
       newTask: () => {
         // The model is not taken from the task being looked at: the empty state
         // starts from the last *started* choice, which the server keeps.

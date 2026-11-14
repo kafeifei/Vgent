@@ -20,6 +20,11 @@ export interface Project {
   name: string;
   repoPath: string;
   createdAt: string;
+  /**
+   * 从侧栏移除: the project and its tasks are kept but no longer listed.
+   * Opening the same folder again clears it, and they are all back.
+   */
+  removedAt?: string;
 }
 
 /**

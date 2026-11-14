@@ -733,6 +733,40 @@ describe("createApp", () => {
     expect((await request(app, `/api/projects/${project.id}`, { method: "DELETE" })).status).toBe(404);
   });
 
+  it("takes a project off the sidebar with its tasks, and brings them back when the folder is opened again", async () => {
+    const dir = await tempDir();
+    const fake = createFakeEngine({ deltaDelayMs: 40 });
+    const app = makeApp(await tempDir(), fake.factory);
+    const { project, thread } = await setupThread(app, dir);
+    const other = await setupThread(app, await tempDir());
+    const listed = async () => ({
+      projects: ((await (await request(app, "/api/projects")).json()) as { projects: Project[] }).projects.map((entry) => entry.id),
+      threads: ((await (await request(app, "/api/threads")).json()) as { threads: ThreadSummary[] }).threads.map((entry) => entry.id),
+    });
+
+    // Not while one of its tasks is at work: nobody would see it finish.
+    const turn = postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "你好")] });
+    await (await waitForLiveStream(app, thread.id)).body?.cancel();
+    const refused = await request(app, `/api/projects/${project.id}`, { method: "DELETE" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: { code: "project_busy" } });
+    await readSse(await turn);
+    await waitForStatus(app, thread.id, "idle");
+
+    expect((await request(app, `/api/projects/${project.id}`, { method: "DELETE" })).status).toBe(204);
+    expect(await listed()).toEqual({ projects: [other.project.id], threads: [other.thread.id] });
+    // Kept, only not listed — and no new task can land where nobody would find it.
+    expect((await request(app, `/api/threads/${thread.id}`)).status).toBe(200);
+    expect((await postJson(app, "/api/threads", { projectId: project.id })).status).toBe(404);
+
+    const reopened = (await (await postJson(app, "/api/projects", { repoPath: dir })).json()) as Project;
+    expect(reopened).toMatchObject({ id: project.id });
+    expect(reopened.removedAt).toBeUndefined();
+    const back = await listed();
+    expect(back.projects).toContain(project.id);
+    expect(back.threads).toContain(thread.id);
+  });
+
   it("serves the change list, a file diff and a revert for a real repo", async () => {
     const dir = await tempDir();
     const repo = await gitRepo();

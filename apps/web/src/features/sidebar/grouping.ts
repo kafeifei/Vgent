@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { NO_PROJECT_NAME, isNoProject } from "@/lib/noProject";
-import type { Project, ThreadStatus, ThreadSummary } from "@/lib/types";
+import { LIVE_STATUSES, type Project, type ThreadStatus, type ThreadSummary } from "@/lib/types";
 
 export type Grouping = "project" | "status" | "updated";
 
@@ -62,6 +62,16 @@ const bucketOf = (thread: ThreadSummary): StatusBucket => {
   const bucket = STATUS_BUCKET[thread.status];
   return bucket === "done" && thread.unread === true ? "waiting" : bucket;
 };
+
+/**
+ * 从侧栏移除 takes a project's tasks out of sight with it, so the project stays
+ * while one of them is at work, waiting for the user, or has a message queued.
+ */
+export const holdsProject = (thread: ThreadSummary): boolean =>
+  (LIVE_STATUSES as readonly string[]).includes(thread.status) ||
+  thread.transition != null ||
+  thread.workspaceState === "creating" ||
+  (thread.queue?.length ?? 0) > 0;
 
 const DAY = 24 * 60 * 60 * 1000;
 

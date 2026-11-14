@@ -20,10 +20,16 @@ interface ProjectsFile {
 export type CreatedProject = Project & { note?: string };
 
 export interface ProjectStore {
+  /** The projects the sidebar shows: the ones not taken off it. */
   list(): Promise<Project[]>;
+  /** Any stored project, removed or not: a removed project's tasks still need theirs. */
   get(id: string): Promise<Project | undefined>;
+  /** Opening a folder. One that was taken off the sidebar comes back as it was. */
   create(input: { name?: string; repoPath: string }): Promise<CreatedProject>;
+  /** 从侧栏移除: marks the project, deletes nothing. */
   remove(id: string): Promise<void>;
+  /** The ids `remove` took off the sidebar. */
+  removedIds(): Promise<Set<string>>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -142,7 +148,11 @@ export function createProjectStore(dataDir: string, log: Logger = silentLogger):
   return {
     async list() {
       await ensureReady();
-      return [...(projects ?? [])];
+      return (projects ?? []).filter((project) => project.removedAt == null);
+    },
+    async removedIds() {
+      await ensureReady();
+      return new Set((projects ?? []).filter((project) => project.removedAt != null).map((project) => project.id));
     },
     async get(id) {
       await ensureReady();
@@ -157,8 +167,14 @@ export function createProjectStore(dataDir: string, log: Logger = silentLogger):
       const { repoPath, redirected } = await resolveWorktree(requestedPath);
       const note = redirected ? `${requestedPath} 是一个 git worktree，已归到主仓库 ${repoPath}` : undefined;
 
-      const existing = (projects ?? []).find((project) => project.repoPath === repoPath);
-      if (existing != null) return note != null ? { ...existing, note } : existing;
+      const stored = (projects ?? []).find((project) => project.repoPath === repoPath);
+      if (stored != null) {
+        if (stored.removedAt == null) return note != null ? { ...stored, note } : stored;
+        const { removedAt: _removedAt, ...existing } = stored;
+        projects = (projects ?? []).map((project) => (project.id === existing.id ? existing : project));
+        await commit();
+        return note != null ? { ...existing, note } : existing;
+      }
       const project: Project = {
         id: randomUUID(),
         name: input.name?.trim() || basename(repoPath),
@@ -172,8 +188,9 @@ export function createProjectStore(dataDir: string, log: Logger = silentLogger):
     async remove(id) {
       await ensureReady();
       const current = projects ?? [];
-      if (!current.some((project) => project.id === id)) throw new NotFoundError(`项目不存在: ${id}`, "project_not_found");
-      projects = current.filter((project) => project.id !== id);
+      if (!current.some((project) => project.id === id && project.removedAt == null)) throw new NotFoundError(`项目不存在: ${id}`, "project_not_found");
+      const removedAt = new Date().toISOString();
+      projects = current.map((project) => (project.id === id ? { ...project, removedAt } : project));
       await commit();
     },
     subscribe(listener) {

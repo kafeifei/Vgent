@@ -1,14 +1,15 @@
-import { memo, useState, type ComponentType } from "react";
-import { ChevronRight, FolderOpen, FolderPlus, ListFilter, PanelLeft, Plus, Search, Settings, SquarePen } from "lucide-react";
+import { memo, useRef, useState, type ComponentType } from "react";
+import { ChevronRight, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeft, Plus, Search, Settings, SquarePen } from "lucide-react";
 import { PopItem, PopTitle, Popover } from "@/components/Popover";
 import { ProjectPicker } from "@/components/ProjectPicker";
 import { AccountMenu } from "@/features/accounts/AccountMenu";
 import type { ApiClient } from "@/lib/api";
 import type { AccountId } from "@/lib/types";
 import { hasTrafficLights } from "@/lib/host";
+import { isNoProject } from "@/lib/noProject";
 import type { Project, ThreadSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { GROUPING_LABELS, useGroupedThreads, type Grouping } from "./grouping";
+import { GROUPING_LABELS, holdsProject, useGroupedThreads, type Grouping } from "./grouping";
 import { TaskItem } from "./TaskItem";
 
 const GROUPINGS: readonly Grouping[] = ["project", "status", "updated"];
@@ -47,6 +48,76 @@ function TopEntry({
   );
 }
 
+/** A project's row: click starts a task in it; ⋯ or a right-click opens what else can be done with it. */
+function ProjectRow({
+  title,
+  current,
+  removable,
+  className,
+  onOpen,
+  onRemove,
+  children,
+}: {
+  title: string;
+  current: boolean;
+  /** Not offered rather than offered dead, as the task row does with 归档. */
+  removable: boolean;
+  className: string;
+  onOpen: () => void;
+  onRemove: () => void;
+  children: React.ReactNode;
+}) {
+  const openMenu = useRef<(() => void) | null>(null);
+  return (
+    <div
+      className="group/project relative"
+      onContextMenu={(event) => {
+        if (!removable) return;
+        event.preventDefault();
+        openMenu.current?.();
+      }}
+    >
+      <button
+        type="button"
+        title={`在 ${title} 中新建任务`}
+        aria-label={`在 ${title} 中新建任务`}
+        onClick={onOpen}
+        className={cn(className, "hover:bg-bg-hover", current && "bg-bg-active")}
+      >
+        {children}
+        <Plus className="ml-auto size-md flex-none text-fg-faint" />
+      </button>
+      {removable && (
+        <Popover
+          align="end"
+          openRef={openMenu}
+          trigger={(props) => (
+            <button
+              type="button"
+              aria-label="项目操作"
+              {...props}
+              className="touch-target absolute top-1/2 right-[calc(var(--spacing-row-pad)+var(--spacing-md)+var(--spacing-2xs))] grid size-xl -translate-y-1/2 place-items-center rounded-md text-fg-muted [@media(hover:none)]:opacity-100 opacity-0 hover:bg-bg-active hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100 group-hover/project:opacity-100"
+            >
+              <MoreHorizontal className="size-md" />
+            </button>
+          )}
+        >
+          {(close) => (
+            <PopItem
+              onClick={() => {
+                close();
+                onRemove();
+              }}
+            >
+              从侧栏移除
+            </PopItem>
+          )}
+        </Popover>
+      )}
+    </div>
+  );
+}
+
 export interface SidebarProps {
   client: ApiClient;
   onManageAccount: (id: AccountId) => void;
@@ -66,6 +137,8 @@ export interface SidebarProps {
   /** 收起侧栏 ⌘B. */
   onToggle: () => void;
   onOpenProject: (projectId: string) => void;
+  /** 从侧栏移除: the project and its tasks stop being listed; opening the folder again brings them back. */
+  onRemoveProject: (projectId: string) => void;
   onOpenFolder: (repoPath: string) => Promise<void>;
   onPickFolder: () => Promise<string | null>;
   settingsOpen: boolean;
@@ -103,6 +176,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenSettings,
   onToggle,
   onOpenProject,
+  onRemoveProject,
   onOpenFolder,
   onPickFolder,
   settingsOpen,
@@ -216,16 +290,16 @@ export const Sidebar = memo(function Sidebar({
                   {title}
                 </button>
               ) : group.projectId != null ? (
-                <button
-                  type="button"
-                  title={`在 ${group.title} 中新建任务`}
-                  aria-label={`在 ${group.title} 中新建任务`}
-                  onClick={() => onOpenProject(group.projectId!)}
-                  className={cn(rowClass, "hover:bg-bg-hover", selectedThreadId == null && group.projectId === projectId && "bg-bg-active")}
+                <ProjectRow
+                  title={group.title}
+                  current={selectedThreadId == null && group.projectId === projectId}
+                  removable={!isNoProject(group.projectId) && !threads.some((thread) => thread.projectId === group.projectId && holdsProject(thread))}
+                  className={rowClass}
+                  onOpen={() => onOpenProject(group.projectId!)}
+                  onRemove={() => onRemoveProject(group.projectId!)}
                 >
                   {title}
-                  <Plus className="ml-auto size-md flex-none text-fg-faint" />
-                </button>
+                </ProjectRow>
               ) : (
                 <div className={rowClass}>{title}</div>
               )}

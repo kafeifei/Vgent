@@ -85,6 +85,7 @@ import type {
   ThreadMode,
   ThreadMessageMetadata,
   ThreadRecord,
+  ThreadSummary,
   ThreadRestorePoint,
   ThreadWorkspace,
   UiDensity,
@@ -723,8 +724,16 @@ export function createApp(options: CreateAppOptions): VgentApp {
     return c.json({ path });
   });
 
+  // 从侧栏移除. Its tasks go out of sight with it, so none of them may still
+  // be at work or waiting for the user where nobody would see it.
   app.delete("/api/projects/:id", async (c) => {
-    await projects.remove(c.req.param("id"));
+    const id = c.req.param("id");
+    const busy = (await threads.list()).some((thread) =>
+      thread.projectId === id &&
+      (runs.isRunning(thread.id) || thread.status === "awaiting-approval" || thread.status === "awaiting-input" ||
+        thread.transition != null || thread.workspaceState === "creating" || (thread.queue?.length ?? 0) > 0));
+    if (busy) throw new ConflictError("项目里还有任务在进行，先处理或停止", "project_busy");
+    await projects.remove(id);
     return c.body(null, 204);
   });
 
@@ -1154,9 +1163,16 @@ export function createApp(options: CreateAppOptions): VgentApp {
     void trimWorktrees(id);
   };
 
+  /** What a task list shows: the tasks of a project taken off the sidebar are kept, not listed. */
+  const listedThreads = async (): Promise<ThreadSummary[]> => {
+    const removed = await projects.removedIds();
+    const all = await threads.list();
+    return removed.size === 0 ? all : all.filter((thread) => !removed.has(thread.projectId));
+  };
+
   app.get("/api/threads", async (c) => {
     const projectId = c.req.query("projectId");
-    const all = await threads.list();
+    const all = await listedThreads();
     return c.json({ threads: projectId == null ? all : all.filter((thread) => thread.projectId === projectId) });
   });
 
@@ -1168,7 +1184,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     if (typeof projectId !== "string") throw new BadRequestError("缺少 projectId", "invalid_project");
     // 无项目 is not a stored project: the task gets a directory of its own when it first runs.
     const project = isNoProject(projectId) ? undefined : await projects.get(projectId);
-    if (project == null && !isNoProject(projectId)) throw new NotFoundError(`项目不存在: ${projectId}`, "project_not_found");
+    if ((project == null || project.removedAt != null) && !isNoProject(projectId)) throw new NotFoundError(`项目不存在: ${projectId}`, "project_not_found");
     if (body?.workspace != null && body.workspace !== "project" && body.workspace !== "worktree") {
       throw new BadRequestError("workspace 只能是 project 或 worktree", "invalid_workspace");
     }
@@ -2048,7 +2064,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     const current = await settings.get();
     return JSON.stringify({
       projects: await projects.list(),
-      threads: await threads.list(),
+      threads: await listedThreads(),
       settings: remote ? redactSettingsForRemote(current) : current,
     });
   };

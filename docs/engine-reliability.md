@@ -36,7 +36,7 @@
 
 ## 持久化位置与验证
 
-任务计划在 thread record；回合诊断在 user message metadata。`<dataDir>/outputs/<threadId>/` 保存命令输出、上下文归档、压缩缓存和 `child-<taskId>.json` / 报告。项目记忆的前版在 `<memoryDir>/.history/`。原始记录可能包含用户文件内容，默认私有文件权限；本次不自动清理用户历史或输出。
+任务计划在 thread record；回合诊断在 user message metadata。运行中的回合另有 `threads/<id>.live.jsonl`，只存上次整份写入之后变了的消息片段，回合结束时并回 thread record 并删除（见 architecture.md 的「持久化」）。`<dataDir>/outputs/<threadId>/` 保存命令输出、上下文归档、压缩缓存和 `child-<taskId>.json` / 报告。项目记忆的前版在 `<memoryDir>/.history/`。原始记录可能包含用户文件内容，默认私有文件权限；本次不自动清理用户历史或输出。
 
 确定性回归在 `mutations.test.ts`、`reliability.test.ts`、`subagents.test.ts`、`queue-durability.test.ts`、`engine-reliability.test.ts`，并运行现有三个引擎的共享 server 套件。包括真实生产 factory 跑过 100 步直到模型作答、文件竞态、队列崩溃窗口、作用域实际请求、记忆原话、压缩预算和子代理恢复。
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isToolUIPart, type UIMessage } from "ai";
 import { ConflictError, NotFoundError } from "../errors.js";
@@ -56,6 +56,96 @@ interface ThreadIndexFile {
  * are skipped by the index and removed with their thread.
  */
 const PRE_COMPACT_INFIX = ".pre-compact.";
+
+/**
+ * A running turn's saves, between two full writes of the thread file.
+ *
+ * A turn saves about once a second, and all that changes is the end of the
+ * conversation: the message that started the turn (its run record) and the
+ * answer being written. Rewriting the whole file for that costs the size of
+ * the task every second. Instead `<id>.live.jsonl` takes one line per changed
+ * part, appended; the thread file is still written whole when the turn starts,
+ * when it ends, and on every other change, and each of those writes drops the
+ * log. A reader after a crash lays the log over the file it was written on top
+ * of, recognised by the file's `updatedAt`.
+ *
+ * Lines: `{ base, k, n }` opens a tail — messages from index `k` on, `n` in all,
+ * over the file stamped `base`; `{ m, h }` is tail message `m`'s id, role and
+ * metadata; `{ m, p, v }` its part `p`; `{ m, l }` its number of parts, when
+ * that shrank.
+ */
+const LIVE_SUFFIX = ".live.jsonl";
+/** Past this the next save is a full write, which starts the log over. */
+const LIVE_LOG_LIMIT = 4 * 1024 * 1024;
+/** A tail longer than this is not the end of a turn; it is written whole. */
+const LIVE_TAIL_LIMIT = 8;
+
+interface LiveTailMessage {
+  header: string;
+  /** Each part as last written. */
+  parts: string[];
+  /** Parts before this index are settled and are not looked at again. */
+  settled: number;
+}
+
+interface LiveState {
+  /** `updatedAt` of the thread file the log sits on top of. */
+  stamp: string;
+  engine: EngineId;
+  /** The messages of that file, as the caller handed them over: compared by identity. */
+  base: readonly UIMessage[];
+  /** The newest messages saved, whole. What a reader in this process gets. */
+  current: UIMessage[];
+  k: number;
+  n: number;
+  tail: LiveTailMessage[];
+  bytes: number;
+}
+
+/** A part the stream is done with. A settled part is written once. */
+function isSettledPart(part: UIMessage["parts"][number]): boolean {
+  if (part.type === "text" || part.type === "reasoning") return part.state !== "streaming";
+  if (isToolUIPart(part)) {
+    return (part.state === "output-available" && part.preliminary !== true) || part.state === "output-error" || part.state === "output-denied";
+  }
+  // Data parts are replaced by id (a steer gets its receipt later); the rest never change.
+  return !part.type.startsWith("data-");
+}
+
+/** The messages a log describes, laid over the thread file it was written on top of. */
+function foldLiveLog(messages: UIMessage[], stamp: string, log: string): UIMessage[] {
+  let k = -1;
+  let tail: { id?: string; role?: UIMessage["role"]; metadata?: unknown; parts: UIMessage["parts"] }[] = [];
+  for (const line of log.split("\n")) {
+    if (line === "") continue;
+    let entry: { base?: string; k?: number; n?: number; m?: number; h?: { id: string; role: UIMessage["role"]; metadata?: unknown }; p?: number; v?: UIMessage["parts"][number]; l?: number };
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      // A line cut short by the crash: everything before it stands.
+      break;
+    }
+    if (entry.base != null) {
+      // Written over another version of the file: not ours to apply.
+      if (entry.base !== stamp || entry.k == null || entry.n == null) return messages;
+      k = entry.k;
+      tail = Array.from({ length: Math.max(0, entry.n - entry.k) }, () => ({ parts: [] }));
+      continue;
+    }
+    const message = entry.m == null ? undefined : tail[entry.m];
+    if (message == null) continue;
+    if (entry.h != null) Object.assign(message, { id: entry.h.id, role: entry.h.role, metadata: entry.h.metadata });
+    else if (entry.p != null && entry.v != null) message.parts[entry.p] = entry.v;
+    else if (entry.l != null) message.parts.length = entry.l;
+  }
+  if (k < 0 || k > messages.length) return messages;
+  const added = tail.flatMap((message): UIMessage[] =>
+    message.id == null || message.role == null
+      ? []
+      : [{ id: message.id, role: message.role, ...(message.metadata !== undefined ? { metadata: message.metadata } : {}), parts: message.parts.filter((part) => part != null) }],
+  );
+  return [...messages.slice(0, k), ...added];
+}
 
 export interface CreateThreadInput {
   projectId: string;
@@ -226,6 +316,12 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
     return next;
   };
 
+  const livePath = (id: string) => join(dir, `${id}${LIVE_SUFFIX}`);
+  /** Turns of this process that are being saved to a log. */
+  const lives = new Map<string, LiveState>();
+  /** Threads whose log outlived the process that wrote it. */
+  const leftoverLogs = new Set<string>();
+
   const notify = () => {
     for (const listener of [...listeners]) {
       try {
@@ -238,11 +334,16 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
 
   const rebuildIndex = async (previous?: ThreadSummary[]): Promise<ThreadSummary[]> => {
     const entries = await readdir(dir).catch(() => [] as string[]);
+    for (const entry of entries) {
+      const id = entry.endsWith(LIVE_SUFFIX) ? entry.slice(0, -LIVE_SUFFIX.length) : undefined;
+      if (id != null && !lives.has(id)) leftoverLogs.add(id);
+    }
     const summaries: ThreadSummary[] = [];
     for (const entry of entries) {
       if (!entry.endsWith(".json") || entry === "index.json" || entry.endsWith(".harness.json") || entry.includes(PRE_COMPACT_INFIX))
         continue;
-      const record = await readJsonOrQuarantine<ThreadRecord>(join(dir, entry), { validate: isRecord, log });
+      const id = entry.slice(0, -".json".length);
+      const record = isThreadId(id) ? await readRecord(id) : await readJsonOrQuarantine<ThreadRecord>(join(dir, entry), { validate: isRecord, log });
       if (record != null) summaries.push(summarize(record));
     }
     summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -278,10 +379,92 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
 
   const readRecord = async (id: string) => {
     const record = await readJsonOrQuarantine<ThreadRecord>(recordPath(id), { validate: isRecord, log });
+    if (record == null) return record;
+    const live = lives.get(id);
+    if (live != null) {
+      // A turn of this process: its newest save, whether or not the file has it
+      // yet. The file is whole up to the tail; the tail is copied so a caller
+      // gets messages of its own, as it does when everything comes off the disk.
+      // Only over the file the log was written on top of: a full write replaces
+      // the file a moment before it drops the log, and the new file is complete.
+      if (live.k >= 0 && record.updatedAt === live.stamp) {
+        record.messages = [...record.messages.slice(0, live.k), ...structuredClone(live.current.slice(live.k))];
+      }
+    } else if (leftoverLogs.has(id)) {
+      // A turn a previous process was cut off in.
+      const saved = await readFile(livePath(id), "utf8").catch(() => undefined);
+      if (saved != null) record.messages = foldLiveLog(record.messages, record.updatedAt, saved);
+    }
     // Immediately correct API reads; persist on the next normal write without
     // making a read race a live run or changing the task's activity timestamp.
-    if (record != null) record.messages = repairMessageUsage(record.messages, record.engine);
+    record.messages = repairMessageUsage(record.messages, record.engine);
     return record;
+  };
+
+  /** The whole thread file, replaced. Whatever the log held is in it now. */
+  const writeRecord = async (id: string, record: ThreadRecord) => {
+    await writeJsonAtomic(recordPath(id), record);
+    if (lives.has(id) || leftoverLogs.has(id)) {
+      await rm(livePath(id), { force: true });
+      leftoverLogs.delete(id);
+    }
+  };
+
+  /** Start a turn's log over, on top of the file just written with `messages`. */
+  const resetLive = (id: string, record: ThreadRecord, messages: UIMessage[]) => {
+    lives.set(id, { stamp: record.updatedAt, engine: record.engine, base: messages, current: messages, k: -1, n: -1, tail: [], bytes: 0 });
+  };
+
+  /**
+   * Append what changed since the last save. False when this save is not the
+   * end of the conversation moving on — the caller writes the file whole.
+   */
+  const appendLive = async (id: string, live: LiveState, messages: UIMessage[]): Promise<boolean> => {
+    if (live.bytes > LIVE_LOG_LIMIT) return false;
+    let k = 0;
+    while (k < live.base.length && k < messages.length && live.base[k] === messages[k]) k += 1;
+    // Something before the turn changed, or the conversation got shorter.
+    if (messages.length - k > LIVE_TAIL_LIMIT || messages.length < k) return false;
+    const lines: string[] = [];
+    if (k !== live.k || messages.length !== live.n) {
+      live.k = k;
+      live.n = messages.length;
+      live.tail = [];
+      lines.push(JSON.stringify({ base: live.stamp, k, n: messages.length }));
+    }
+    repairMessageUsage(messages.slice(k), live.engine).forEach((message, m) => {
+      const written = (live.tail[m] ??= { header: "", parts: [], settled: 0 });
+      const header = JSON.stringify({ id: message.id, role: message.role, metadata: message.metadata });
+      if (header !== written.header) {
+        written.header = header;
+        lines.push(`{"m":${m},"h":${header}}`);
+      }
+      if (message.parts.length < written.parts.length) {
+        written.parts.length = message.parts.length;
+        written.settled = Math.min(written.settled, message.parts.length);
+        lines.push(`{"m":${m},"l":${message.parts.length}}`);
+      }
+      for (let p = written.settled; p < message.parts.length; p++) {
+        const part = JSON.stringify(message.parts[p]);
+        if (part === written.parts[p]) continue;
+        written.parts[p] = part;
+        lines.push(`{"m":${m},"p":${p},"v":${part}}`);
+      }
+      while (written.settled < message.parts.length && isSettledPart(message.parts[written.settled]!)) written.settled += 1;
+    });
+    if (lines.length > 0) {
+      const text = `${lines.join("\n")}\n`;
+      const handle = await open(livePath(id), "a", 0o600);
+      try {
+        await handle.appendFile(text);
+        await handle.datasync();
+      } finally {
+        await handle.close();
+      }
+      live.bytes += text.length;
+    }
+    live.current = messages;
+    return true;
   };
 
   return {
@@ -463,8 +646,13 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
           if (patch.archivePreserveChanges == null) delete next.archivePreserveChanges;
           else next.archivePreserveChanges = patch.archivePreserveChanges;
         }
+        // What the caller holds, before the repair copies anything: the log compares by identity.
+        const held = "messages" in patch && patch.messages != null ? patch.messages : (lives.get(id)?.current ?? next.messages);
         next.messages = repairMessageUsage(next.messages, next.engine);
-        await writeJsonAtomic(recordPath(id), next);
+        await writeRecord(id, next);
+        // A turn still running keeps logging on top of this write; any other state has no use for one.
+        if (lives.has(id) && next.status === "running") resetLive(id, next, held);
+        else lives.delete(id);
         return next;
       });
       putSummary(summarize(updated));
@@ -476,9 +664,13 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
     async saveMessages(id, messages) {
       await ensureReady();
       await serialize(id, async () => {
+        const live = lives.get(id);
+        if (live != null && (await appendLive(id, live, messages))) return;
         const current = await readRecord(id);
         if (current == null) return;
-        await writeJsonAtomic(recordPath(id), { ...current, messages: repairMessageUsage(messages, current.engine), updatedAt: new Date().toISOString() } satisfies ThreadRecord);
+        const record = { ...current, messages: repairMessageUsage(messages, current.engine), updatedAt: new Date().toISOString() } satisfies ThreadRecord;
+        await writeRecord(id, record);
+        resetLive(id, record, messages);
       });
     },
 
@@ -487,6 +679,9 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
       await serialize(id, async () => {
         await rm(recordPath(id), { force: true });
         await rm(harnessPath(id), { force: true });
+        await rm(livePath(id), { force: true });
+        lives.delete(id);
+        leftoverLogs.delete(id);
         const entries = await readdir(dir).catch(() => [] as string[]);
         await Promise.all(
           entries

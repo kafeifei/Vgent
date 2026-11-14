@@ -220,7 +220,7 @@ async function apiBlob(path: string, token: string): Promise<Blob> {
   return response.blob();
 }
 
-/** One typed call per route in `packages/server/src/app.ts`. */
+/** One typed call per route in `packages/server/src/routes/`. */
 export function createClient(token: string) {
   const notify = <T,>(value: T): T => { accountsChanged(client); return value; };
   const notifyModels = <T,>(value: T): T => { modelsChanged(client); return value; };

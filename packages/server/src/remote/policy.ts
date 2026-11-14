@@ -320,6 +320,6 @@ export function redactSettingsForRemote(settings: unknown): Partial<Settings> {
 /**
  * Whether a route answers with the settings document (`GET` and `PUT /api/settings`
  * and the edits under it). The state stream carries the settings too, but is not a
- * route of this kind: `app.ts` builds a redacted copy of it for a remote client.
+ * route of this kind: `state-broadcast.ts` builds a redacted copy of it for a remote client.
  */
 export const carriesSettings = (path: string): boolean => path === "/api/settings" || path.startsWith("/api/settings/");

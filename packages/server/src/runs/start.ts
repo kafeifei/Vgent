@@ -116,7 +116,7 @@ export function createTurnStarts(
 
   /**
    * Start a turn on a thread. The one path into the engine, whichever side
-   * asked: an HTTP `POST /api/chat/:id`, the 排队 dispatcher below, or the
+   * asked: an HTTP `POST /api/chat/:id`, the 排队 dispatcher (`runs/dispatch.ts`), or the
    * 「发送」 route. Everything a turn needs to be a real turn — the setup wait,
    * 每回合快照, Plan mode, the title, the cleared 收口 — lives here.
    */

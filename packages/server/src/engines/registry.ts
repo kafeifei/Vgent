@@ -137,6 +137,12 @@ export interface EngineFactory {
    * closed.
    */
   statelessTurns?: boolean;
+  /**
+   * True when the engine's model is handed an attachment as a `file` part it
+   * can read. Otherwise the file is saved under the task and the engine is
+   * given its path, to open with its own tools.
+   */
+  readsFileParts?: boolean;
   create(ctx: EngineContext): Promise<EngineRunner>;
 }
 

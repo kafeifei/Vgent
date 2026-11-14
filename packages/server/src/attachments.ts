@@ -1,7 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileUIPart, UIMessage } from "ai";
-import type { EngineId } from "./types.js";
 
 /**
  * 附件 — files the user picked, pasted or dropped onto the composer. They ride
@@ -62,7 +61,8 @@ export function safeFileName(name: string | undefined, fallback: string): string
 }
 
 export interface AttachmentOptions {
-  engine: EngineId;
+  /** The engine takes `file` parts as they are; otherwise it is given paths to read. See `EngineFactory.readsFileParts`. */
+  fileParts: boolean;
   /** `<dataDir>/attachments/<threadId>` — where a harness engine's copies go. */
   dir: string;
 }
@@ -75,7 +75,7 @@ export async function prepareAttachments(messages: UIMessage[], options: Attachm
   const hasFile = (message: UIMessage): boolean => message.role === "user" && message.parts.some((part) => part.type === "file");
   if (!messages.some(hasFile)) return messages;
 
-  const asPaths = options.engine !== "vgent";
+  const asPaths = !options.fileParts;
   let made = false;
   const next: UIMessage[] = [];
   for (const message of messages) {

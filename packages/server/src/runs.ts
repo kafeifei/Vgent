@@ -875,7 +875,7 @@ export function createRunManager(options: {
             ? toClosedToolPart(part, RESTART_PENDING_TOOL_TEXT) : part) };
       });
       const readable = await prepareAttachments(modelHistory, {
-        engine: thread.engine,
+        fileParts: factory.readsFileParts === true,
         dir: join(dataDir, "attachments", thread.id),
       });
       // 插话 parts are read back as the user messages they were.

@@ -135,6 +135,7 @@ export function createVgentEngineFactory(options: VgentEngineFactoryOptions = {}
   return {
     descriptor: DESCRIPTOR,
     statelessTurns: true,
+    readsFileParts: true,
 
     // A precondition, so an unusable model is a typed 400 / 503 before the run
     // starts instead of an error part inside a 200 stream. It reads the same

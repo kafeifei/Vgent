@@ -1,4 +1,5 @@
 import { CLAUDE_CODE_EFFORTS } from "@vgent/engines";
+import type { EngineId } from "./types.js";
 
 /**
  * 推理强度 a task runs with when it names none: 高, on every engine. A coding
@@ -28,7 +29,7 @@ export function defaultLevelFor(levels: readonly string[], declared: string | un
   return declared != null && levels.includes(declared) ? declared : undefined;
 }
 
-type ReasoningEngine = "claude-code" | "codex" | "vgent" | "opencode";
+type ReasoningEngine = EngineId;
 
 /**
  * What each engine can *carry* to the model. Claude Code's `effort` and Codex's

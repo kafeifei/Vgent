@@ -39,7 +39,7 @@ import { createFiles } from "./files.js";
 import { harnessBootstrapRecipe } from "@vgent/engines";
 import { checkApplicationUpdate, runtimeEnvironment } from "./runtime-environment.js";
 import { ensureNativeCodex, nativeCodexStatus } from "./native-codex-runtime.js";
-import type { HarnessEngineId, HarnessRuntime } from "./harness-runtime.js";
+import { isHarnessEngineId, type HarnessEngineId, type HarnessRuntime } from "./harness-runtime.js";
 import { createHarnessRuntime } from "./harness-runtime.js";
 import type { ChangesResponse, DiffBase, Git } from "./git.js";
 import { createGit } from "./git.js";
@@ -462,7 +462,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
   const runs = createRunManager({
     whenWorkspaceReady,
     whenEngineReady: async (engine) => {
-      if (engine === "claude-code" || engine === "codex" || engine === "opencode") {
+      if (isHarnessEngineId(engine)) {
         await runtimeReady;
         if (options.autoUpgradeRuntimes === true && engine !== "codex") await harnessRuntime.install(engine);
       }
@@ -1830,7 +1830,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
   // between them. An install takes a while, so both POSTs answer when it is
   // over — with the fresh status, or with why it was refused or rolled back.
   const asRuntimeEngine = (value: string): HarnessEngineId => {
-    if (value === "claude-code" || value === "codex" || value === "opencode") return value;
+    if (isHarnessEngineId(value)) return value;
     throw new NotFoundError(`${value} 没有可升级的运行时`);
   };
   app.post("/api/runtimes/application/check", async (c) => c.json(await checkApplicationUpdate()));

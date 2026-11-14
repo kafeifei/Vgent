@@ -62,7 +62,7 @@ describe("helpers", () => {
 describe("prepareAttachments", () => {
   it("returns the very same array when nothing is attached", async () => {
     const messages = [userMessage([{ type: "text", text: "hi" }])];
-    expect(await prepareAttachments(messages, { engine: "codex", dir: "/nonexistent" })).toBe(messages);
+    expect(await prepareAttachments(messages, { fileParts: false, dir: "/nonexistent" })).toBe(messages);
   });
 
   it("writes the file out and names its path for a harness engine", async () => {
@@ -73,7 +73,7 @@ describe("prepareAttachments", () => {
         { type: "file", mediaType: "image/png", filename: "shot.png", url: dataUrl("image/png", "PNGDATA") },
       ]),
     ];
-    const [prepared] = await prepareAttachments(messages, { engine: "claude-code", dir });
+    const [prepared] = await prepareAttachments(messages, { fileParts: false, dir });
     expect(prepared?.parts.every((part) => part.type === "text")).toBe(true);
     expect(await readdir(dir)).toEqual(["m1-1-shot.png"]);
     expect(await readFile(join(dir, "m1-1-shot.png"), "utf8")).toBe("PNGDATA");
@@ -98,7 +98,7 @@ describe("prepareAttachments", () => {
         },
       ];
       const original = structuredClone(messages);
-      const options = { engine: "codex" as const, dir };
+      const options = { fileParts: false as const, dir };
       const prepared = await prepareAttachments(messages, options);
       const files = await readdir(dir);
       expect(files).toEqual([`${safeFileName(id, "message")}-1-${"中".repeat(38)}.txt`]);
@@ -127,7 +127,7 @@ describe("prepareAttachments", () => {
           { type: "file", mediaType: "application/zip", filename: "a.zip", url: dataUrl("application/zip", "zz") },
         ]),
       ],
-      { engine: "vgent", dir },
+      { fileParts: true, dir },
     );
     expect(prepared?.parts[0]).toEqual(image);
     const inlined = prepared?.parts[1];

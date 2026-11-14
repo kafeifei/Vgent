@@ -657,15 +657,14 @@ export function createModelCatalog(options: ModelCatalogOptions = {}): ModelCata
   };
 
   const build = async (engine: EngineId): Promise<ModelCatalog> => {
-    const partial =
-      engine === "codex"
-        ? await buildCodex()
-        : engine === "vgent"
-          ? await buildVgent()
-          : engine === "opencode"
-            ? await buildOpenCode()
-            : await buildClaudeCode();
-    return { engine, fetchedAt: new Date(now()).toISOString(), ...partial };
+    // One entry per engine, so a new one cannot quietly list another's models.
+    const builders: Record<EngineId, () => Promise<Omit<ModelCatalog, "engine" | "fetchedAt">>> = {
+      codex: buildCodex,
+      vgent: buildVgent,
+      opencode: buildOpenCode,
+      "claude-code": buildClaudeCode,
+    };
+    return { engine, fetchedAt: new Date(now()).toISOString(), ...(await builders[engine]()) };
   };
 
   return {

@@ -57,7 +57,10 @@ import { silentLogger } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
-export type HarnessEngineId = "claude-code" | "codex" | "opencode";
+/** The engines that run a vendor CLI this module installs and upgrades. */
+export const HARNESS_ENGINE_IDS = ["claude-code", "codex", "opencode"] as const;
+export type HarnessEngineId = (typeof HARNESS_ENGINE_IDS)[number];
+export const isHarnessEngineId = (value: string): value is HarnessEngineId => (HARNESS_ENGINE_IDS as readonly string[]).includes(value);
 
 /** `package name → exact version`. */
 export type VersionSet = Record<string, string>;

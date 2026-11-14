@@ -24,6 +24,8 @@ export interface LocalRunOptions {
   env?: Record<string, string>;
   abortSignal?: AbortSignal;
   onOutput?: (output: { stdout: string; stderr: string }) => void;
+  /** Called once the command is running, with where its full output is being saved. */
+  onStart?: (started: { outputFiles?: { stdout: string; stderr: string } }) => void;
 }
 
 export interface LocalRunResult {
@@ -112,6 +114,7 @@ async function runLocal(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    options.onStart?.(outputFiles ? { outputFiles } : {});
     const stdoutFile = outputFiles ? createWriteStream(outputFiles.stdout, { mode: 0o600 }) : undefined;
     const stderrFile = outputFiles ? createWriteStream(outputFiles.stderr, { mode: 0o600 }) : undefined;
     const disk = Promise.all([stdoutFile, stderrFile].filter((stream) => stream != null).map((stream) => finished(stream!)));

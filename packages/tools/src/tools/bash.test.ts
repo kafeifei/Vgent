@@ -53,9 +53,25 @@ describe("bash tool", () => {
     expect(result.stdout.length).toBeLessThan(500);
   });
 
-  it("throws when the command exceeds its timeout", async () => {
-    await expect(
-      makeTool().execute!({ command: "sleep 5", timeout_ms: 100 }, { toolCallId: "t1", messages: [] } as any), // eslint-disable-line @typescript-eslint/no-explicit-any
-    ).rejects.toThrow(/timed out/);
+  it("returns what a command printed before it ran out of time", async () => {
+    const result = await makeTool().execute!(
+      { command: "echo started; echo warned >&2; sleep 5", timeout_ms: 300 },
+      { toolCallId: "t1", messages: [] } as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+    );
+    expect(result.exitCode).toBe(124);
+    expect(result.stdout).toContain("started");
+    expect(result.stderr).toContain("warned");
+    expect(result.stderr).toContain("timed out after 300ms");
+    expect(result.durationMs).toBeLessThan(4_000);
+  }, 10_000);
+
+  it("still throws when the caller stops the command", async () => {
+    const controller = new AbortController();
+    const running = makeTool().execute!(
+      { command: "sleep 5" },
+      { toolCallId: "t1", messages: [], abortSignal: controller.signal } as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+    );
+    setTimeout(() => controller.abort(), 100);
+    await expect(running).rejects.toThrow();
   }, 10_000);
 });

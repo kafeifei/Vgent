@@ -40,7 +40,6 @@ export const CODEX_SUBSCRIPTION_PREFIX = "codex-subscription:";
  */
 const PLAN_TOOL_NAMES = ["read", "grep", "glob", "explore", "askUserQuestions", "updatePlan"] as const;
 
-const DEFAULT_MAX_STEPS = 100;
 const DEFAULT_CONTEXT_TOKEN_BUDGET = 150_000;
 
 /** A lifecycle summary forwarded to `onEvent`. Never carries token counts or tool payloads. */
@@ -85,7 +84,7 @@ export interface VgentEngineOptions {
   instructions?: string;
   /** JSONL file the turn's messages are appended to. Omit for no persistence. */
   sessionFile?: string;
-  /** Hard cap on loop steps. Defaults to 100. */
+  /** Hard cap on loop steps, with the last one reserved for a hand-off. Unset means no cap. */
   maxSteps?: number;
   /** Effective request input budget including instructions and tools; history is compacted to fit. */
   contextTokenBudget?: number;
@@ -262,7 +261,9 @@ export interface EngineOutcome {
 export function createVgentEngine(options: VgentEngineOptions): VgentEngine {
   const repoPath = resolve(options.repoPath);
   const permissionMode: PermissionMode = options.permissionMode ?? "allow-edits";
-  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+  // No cap unless the caller sets one: a turn ends when the model stops calling
+  // tools, the user stops it, or the provider fails — not at a step count.
+  const maxSteps = options.maxSteps ?? Infinity;
   const modelSpec = typeof options.model === "string" ? splitProviderModelSpec(options.model) : undefined;
   const advertisedWindow = modelSpec
     ? options.providers
@@ -390,7 +391,8 @@ export function createVgentEngine(options: VgentEngineOptions): VgentEngine {
     instructions: setup.instructions,
     tools,
     toolApproval: setup.toolApproval,
-    stopWhen: [isStepCount(maxSteps)],
+    // An empty list, not the SDK's default of 20 steps.
+    stopWhen: Number.isFinite(maxSteps) ? [isStepCount(maxSteps)] : [],
     prepareStep: async ({ messages, stepNumber, initialInstructions, initialMessages, responseMessages }) => {
       // 插话: what the user said while the last step ran is put in front of the
       // model now. The list this returns becomes the base of every later step,

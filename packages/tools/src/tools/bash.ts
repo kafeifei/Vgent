@@ -10,6 +10,7 @@ export interface Runner {
     env?: Record<string, string>;
     abortSignal?: AbortSignal;
     onOutput?: (output: { stdout: string; stderr: string }) => void;
+    onStart?: (started: { outputFiles?: { stdout: string; stderr: string } }) => void;
   }): PromiseLike<{
     exitCode: number;
     stdout: string;
@@ -20,7 +21,9 @@ export interface Runner {
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_TIMEOUT_MS = 600_000;
+const MAX_TIMEOUT_MS = 3_600_000;
+/** What `timeout(1)` exits with: the command did not fail, it ran out of time. */
+const TIMEOUT_EXIT_CODE = 124;
 
 export interface BashToolDeps {
   runner: Runner;
@@ -43,7 +46,8 @@ export function createBashTool({ runner, workDir, resolveDir, maxOutputChars }: 
   return tool({
     description:
       "Run a shell command in the working directory and return its output. " +
-      `Defaults to a ${DEFAULT_TIMEOUT_MS}ms timeout (max ${MAX_TIMEOUT_MS}ms); output is truncated ` +
+      `Defaults to a ${DEFAULT_TIMEOUT_MS}ms timeout (max ${MAX_TIMEOUT_MS}ms); a command that runs out of time is stopped and ` +
+      `returns what it printed so far with exit code ${TIMEOUT_EXIT_CODE}. Output is truncated ` +
       `to ${maxOutputChars} characters, keeping the start and the end. When outputFiles are returned, read those paths for the complete output.`,
     inputSchema: z.object({
       command: z.string().min(1).describe("The shell command to execute via `/bin/sh -c`."),
@@ -78,8 +82,20 @@ export function createBashTool({ runner, workDir, resolveDir, maxOutputChars }: 
       }, timeoutMs);
 
       const start = Date.now();
+      let latest = { stdout: "", stderr: "" };
+      let outputFiles: { stdout: string; stderr: string } | undefined;
       try {
-        const result = await runner.run({ command, workingDirectory: cwd, abortSignal: controller.signal });
+        const result = await runner.run({
+          command,
+          workingDirectory: cwd,
+          abortSignal: controller.signal,
+          onOutput: (output) => {
+            latest = output;
+          },
+          onStart: (started) => {
+            outputFiles = started.outputFiles;
+          },
+        });
         const stdout = truncateKeepingEnds(result.stdout, maxOutputChars);
         const stderr = truncateKeepingEnds(result.stderr, maxOutputChars);
         return {
@@ -91,8 +107,21 @@ export function createBashTool({ runner, workDir, resolveDir, maxOutputChars }: 
           durationMs: Date.now() - start,
         };
       } catch (error) {
-        if (timedOut) throw new Error(`Command timed out after ${timeoutMs}ms: ${command}`);
-        throw error;
+        // Stopped by the user, or failed to start: that is not a result.
+        if (!timedOut || abortSignal?.aborted) throw error;
+        // Out of time is. What a build or a test run printed before it was
+        // stopped is usually what the model needs to decide what to do next.
+        const note = `[Command timed out after ${timeoutMs}ms and was terminated.]`;
+        const stdout = truncateKeepingEnds(latest.stdout, maxOutputChars);
+        const stderr = truncateKeepingEnds(latest.stderr === "" ? note : `${latest.stderr}\n${note}`, maxOutputChars);
+        return {
+          exitCode: TIMEOUT_EXIT_CODE,
+          stdout: stdout.text,
+          stderr: stderr.text,
+          truncated: stdout.truncated || stderr.truncated,
+          ...(outputFiles ? { outputFiles } : {}),
+          durationMs: Date.now() - start,
+        };
       } finally {
         clearTimeout(timer);
         if (abortSignal) abortSignal.removeEventListener("abort", forwardAbort);

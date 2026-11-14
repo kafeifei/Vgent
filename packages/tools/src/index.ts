@@ -53,7 +53,6 @@ export interface CreateCodingToolsOptions {
   readRoots?: readonly string[];
   /** Additional explicitly configured project roots, subject to the tool approval mode. */
   writeRoots?: readonly string[];
-  onRead?: (path: string) => Promise<void>;
   outputDir?: string;
 }
 
@@ -138,7 +137,6 @@ export function createCodingTools(options: CreateCodingToolsOptions): ToolSet {
       fs,
       resolvePath: resolveForReadOnly,
       observed,
-      ...(options.onRead ? { onRead: options.onRead } : {}),
       ...(options.outputDir && !sandbox
         ? {
             allowLarge: async (path: string) => {

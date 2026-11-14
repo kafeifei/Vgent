@@ -87,9 +87,72 @@ describe("fitContext", () => {
     expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain("先看看项目");
   });
 
-  it("still refuses when the latest step alone is bigger than the budget", async () => {
+  it("shortens a tool result that alone is bigger than the budget instead of failing the turn", async () => {
     const model = summarizer();
-    await expect(fitContext({ model, messages: longTurn("读大文件", 2, 60_000), budget: 10_000 })).rejects.toThrow(/容量/);
+    const messages = longTurn("读大文件", 2, 60_000);
+    const result = await fitContext({ model, messages, budget: 10_000 });
+
+    expect(result.compacted).toBe(true);
     expect(model.doGenerateCalls).toHaveLength(0);
+    expect(result.messages).toHaveLength(messages.length);
+    expect(result.messages[0]).toBe(messages[0]);
+    expect(JSON.stringify(result.messages)).toContain("characters omitted");
+    expect(paired(result.messages)).toBe(true);
+    expect(estimateTokens(result.messages)).toBeLessThanOrEqual(10_000);
+  });
+
+  it("still refuses a user message that alone is bigger than the budget", async () => {
+    const model = summarizer();
+    await expect(fitContext({ model, messages: [{ role: "user", content: "x".repeat(60_000) }], budget: 10_000 })).rejects.toThrow(/容量/);
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
+
+  it("shows the summarizer the earlier tool calls and results rather than dropping them", async () => {
+    const model = summarizer();
+    const messages: ModelMessage[] = [
+      { role: "user", content: "修登录页的 bug" },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "r1", toolName: "read", input: { file_path: "src/login.ts" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "r1", toolName: "read", output: { type: "json", value: { content: "export const LOGIN_MARKER = 1;" } } }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "b1", toolName: "bash", input: { command: "pnpm test login" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "b1", toolName: "bash", output: { type: "json", value: { exitCode: 1, stdout: "", stderr: "TEST_FAILURE_MARKER" } } }] },
+      ...longTurn("继续", 8, 16_000).slice(1),
+    ];
+    await fitContext({ model, messages, budget: 10_000 });
+
+    const seen = JSON.stringify(model.doGenerateCalls.map((call) => call.prompt));
+    expect(seen).toContain("src/login.ts");
+    expect(seen).toContain("LOGIN_MARKER");
+    expect(seen).toContain("pnpm test login");
+    expect(seen).toContain("TEST_FAILURE_MARKER");
+    // A long result is shortened for the summarizer, not sent whole.
+    expect(seen).not.toContain("0".repeat(16_000));
+    expect(seen).toContain("0".repeat(1_000));
+  });
+
+  it("lists the files written so far under the summary and carries them into the next one, keeping the request", async () => {
+    const model = summarizer();
+    const edits = (names: string[]): ModelMessage[] =>
+      names.flatMap((name, i): ModelMessage[] => [
+        { role: "assistant", content: [{ type: "tool-call", toolCallId: `${name}-${i}`, toolName: name.endsWith(".md") ? "write" : "edit", input: { file_path: name } }] },
+        { role: "tool", content: [{ type: "tool-result", toolCallId: `${name}-${i}`, toolName: "edit", output: { type: "text", value: "ok" } }] },
+      ]);
+    const first = await fitContext({
+      model,
+      messages: [{ role: "user", content: "重构" }, ...edits(["src/a.ts", "docs/b.md", "src/a.ts"]), ...longTurn("继续", 8, 16_000).slice(1)],
+      budget: 10_000,
+    });
+    const summary = first.messages[1]!.content as string;
+    expect(summary).toContain("Files modified so far: src/a.ts, docs/b.md");
+
+    const second = await fitContext({
+      model,
+      messages: [...first.messages, ...edits(["src/c.ts"]), ...longTurn("继续", 8, 16_000).slice(1)],
+      budget: 10_000,
+    });
+    // The request stays word for word; the earlier summary is folded into the new one, not kept beside it.
+    expect(second.messages[0]).toEqual({ role: "user", content: "重构" });
+    const summaries = second.messages.filter((message) => typeof message.content === "string" && message.content.includes("Files modified so far"));
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]!.content).toContain("Files modified so far: src/a.ts, docs/b.md, src/c.ts");
   });
 });

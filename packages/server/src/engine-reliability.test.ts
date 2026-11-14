@@ -25,7 +25,7 @@ const temp = async () => {
   dirs.push(dir);
   return dir;
 };
-it("production factory and run manager persist a budget stop, not a clean response", async () => {
+it("production factory runs past a hundred steps and ends when the model answers", async () => {
   const dataDir = await temp();
   const repoPath = await temp();
   await writeFile(join(repoPath, "a.txt"), "data");
@@ -34,6 +34,8 @@ it("production factory and run manager persist a budget stop, not a clean respon
     settings = createSettingsStore(dataDir);
   const project = await projects.create({ repoPath });
   const thread = await threads.create({ projectId: project.id, engine: "vgent" });
+  // More tool rounds than the cap the engine used to stop at.
+  const STEPS = 130;
   let calls = 0;
   const model = new MockLanguageModelV3({
     doStream: async () => {
@@ -41,7 +43,13 @@ it("production factory and run manager persist a budget stop, not a clean respon
       return {
         stream: new ReadableStream({
           start(controller) {
-            const chunks = [
+            const chunks = calls > STEPS ? [
+              { type: "stream-start", warnings: [] },
+              { type: "text-start", id },
+              { type: "text-delta", id, delta: "Summary: inspected." },
+              { type: "text-end", id },
+              { type: "finish", finishReason: { unified: "stop" }, usage },
+            ] : [
               { type: "stream-start", warnings: [] },
               { type: "tool-input-start", id, toolName: "glob" },
               { type: "tool-input-delta", id, delta: '{"pattern":"*"}' },
@@ -68,15 +76,14 @@ it("production factory and run manager persist a budget stop, not a clean respon
       await new Promise((resolve) => setTimeout(resolve, 5));
       record = await threads.get(thread.id);
     }
-    expect(calls).toBe(100);
-    expect(record!.status).toBe("interrupted");
+    expect(calls).toBe(STEPS + 1);
+    expect(record!.status).toBe("idle");
     expect((record!.messages[0]!.metadata as ThreadMessageMetadata).run).toMatchObject({
       engine: "vgent",
-      stopReason: "budget",
-      steps: 100,
-      providerAttempts: 100,
+      stopReason: "response",
+      steps: STEPS + 1,
+      providerAttempts: STEPS + 1,
     });
-    expect((record!.messages[0]!.metadata as ThreadMessageMetadata).turnEnd?.reason).toContain("预算");
   } finally {
     await runs.stopAll();
   }

@@ -25,12 +25,11 @@ function formatWithLineNumbers(lines: readonly string[], startLine: number): str
 export interface ReadToolDeps {
   fs: FileSystemLike;
   observed?: ObservedFiles;
-  onRead?: (path: string) => Promise<void>;
   allowLarge?: (path: string) => boolean | Promise<boolean>;
   resolvePath: (filePath: string) => Promise<string>;
 }
 
-export function createReadTool({ fs, resolvePath, observed, onRead, allowLarge }: ReadToolDeps) {
+export function createReadTool({ fs, resolvePath, observed, allowLarge }: ReadToolDeps) {
   return tool({
     description:
       "Read a text file. Returns its content with 1-based line numbers " +
@@ -121,7 +120,6 @@ export function createReadTool({ fs, resolvePath, observed, onRead, allowLarge }
 
       const text = Buffer.from(bytes).toString("utf8");
       observed?.set(resolved, fingerprint(text));
-      await onRead?.(resolved);
       const rawLines = text === "" ? [] : text.split("\n");
       // A trailing "\n" terminates the last line rather than starting a new (empty) one.
       const lines = text.endsWith("\n") ? rawLines.slice(0, -1) : rawLines;

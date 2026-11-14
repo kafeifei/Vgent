@@ -86,8 +86,6 @@ export interface QueueStore {
   reserveSend(threadId: string, itemId: string, reserved: boolean): Promise<void>;
   markAccepted(threadId: string, itemId: string, accepted: boolean): Promise<void>;
   markApplied(threadId: string, itemId: string): Promise<void>;
-  /** Remove only the acknowledgements belonging to a completed turn. */
-  removeAccepted(threadId: string, ids: readonly string[]): Promise<void>;
   /** Peek without a callback; with one, persist the transcript and consume steers in a single update. */
   takeSteers(threadId: string, record?: (items: QueuedMessage[]) => UIMessage[]): Promise<QueuedMessage[]>;
   /**
@@ -260,14 +258,6 @@ export function createQueueStore(threads: ThreadStore): QueueStore {
             queue.map((item) => (item.id === itemId ? { ...item, accepted: true, applied: true } : item)),
           );
         }
-      }),
-
-    removeAccepted: (threadId, ids) =>
-      locked(threadId, async () => {
-        const queue = (await load(threadId)).queue ?? [];
-        const selected = new Set(ids);
-        const remaining = queue.filter((item) => !selected.has(item.id) || item.accepted !== true);
-        if (remaining.length !== queue.length) await write(threadId, remaining);
       }),
 
     takeSteers: (threadId, record) =>

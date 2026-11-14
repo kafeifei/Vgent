@@ -52,6 +52,7 @@ import { exists } from "./workspace.js";
 import { reclaimMissingWorktree } from "./workspace-lifecycle.js";
 import { createThreadLifecycle } from "./thread-lifecycle.js";
 import { recoverInterruptedThreads } from "./runs/boot-recovery.js";
+import { mayRunNow, runBlock, RUN_CHECKS } from "./runs/eligibility.js";
 import {
   AUTO_TITLE_MAX_LEN,
   deriveStatus,
@@ -1319,20 +1320,22 @@ export function createRunManager(options: {
     if (stored == null) throw new NotFoundError(`线程不存在: ${threadId}`, "thread_not_found");
     const model = (await waitFor((async () => options.modelFor?.(stored))())) ?? stored.model;
     const thread = model !== stored.model ? await threads.update(threadId, { model }) : stored;
-    if (thread.archivedAt != null) throw new ConflictError("任务已归档，请先取消归档", "thread_archived");
+    // The first thing in the way, in the order `runBlock` looks; each is its own 409.
+    const blocked = runBlock(thread, RUN_CHECKS.start);
+    if (blocked === "archived") throw new ConflictError("任务已归档，请先取消归档", "thread_archived");
     // 归档中 / 恢复中: the worktree is being taken apart or put back.
-    if (thread.transition != null) {
+    if (blocked === "transitioning") {
       throw new ConflictError(`任务正在${thread.transition === "archiving" ? "归档" : "恢复"}，稍等`, "thread_transitioning");
     }
-    if (thread.workspaceState != null) {
+    if (blocked === "workspace-pending") {
       throw new ConflictError(thread.error ?? "工作目录尚未就绪，请稍后重试", "workspace_not_ready");
     }
     // 压缩中: the summary is appended when it is done, and a turn writing the
     // history meanwhile would lose it. The client queues instead.
-    if (thread.compaction != null && thread.compaction.error == null) {
+    if (blocked === "compacting") {
       throw new ConflictError("正在压缩上下文，压完再发", "thread_compacting");
     }
-    if (thread.workspace?.reclaimed === true) {
+    if (blocked === "reclaimed") {
       throw new ConflictError("此任务的工作目录已回收，请先恢复后再运行", "workspace_reclaimed");
     }
     // A directory deleted outside Vgent. An engine started in it fails with
@@ -1615,8 +1618,7 @@ export function createRunManager(options: {
       // 压缩中: whatever queued up meanwhile goes out once the summary is in.
       if (options.queue == null || runs.has(threadId) || lifecycle.has(threadId)) return;
       const thread = await threads.get(threadId).catch(() => undefined);
-      if (thread == null || thread.archivedAt != null || thread.transition != null || thread.status !== "idle") return;
-      if (thread.compaction != null && thread.compaction.error == null) return;
+      if (thread == null || !mayRunNow(thread, RUN_CHECKS.queueDispatch)) return;
       if ((thread.queue?.length ?? 0) === 0) return;
       const item = await runQueued(threadId).catch((error: unknown) => {
         if (error instanceof TurnStartCancelledError) log.info(`线程 ${threadId} 的排队消息在开始前被停止，留在队列里`);
@@ -1682,9 +1684,8 @@ export function createRunManager(options: {
       await locked(writing, threadId, async () => {
         // Recheck after queued writes: a closed hub may only be finalizing.
         const persisted = await threads.get(threadId);
-        if (runs.get(threadId) !== run || run.stopped || run.hub.closed || persisted?.status !== "running" ||
-          pendingHumanStatus(persisted.messages) != null || persisted.archivedAt != null || persisted.transition != null ||
-          persisted.outcome != null || persisted.workspace?.reclaimed === true || persisted.workspaceState != null ||
+        if (runs.get(threadId) !== run || run.stopped || run.hub.closed || persisted == null ||
+          !mayRunNow(persisted, RUN_CHECKS.recordRecovery) || pendingHumanStatus(persisted.messages) != null ||
           !persisted.messages.some(message => message.role === "user")) return;
         // Fence the turn's finalizer before yielding to persistence. Failure is
         // propagated, never disguised as a successful recoverable shutdown.
@@ -1739,9 +1740,8 @@ export function createRunManager(options: {
       return beginStart(threadId, async (pending) => {
         if (shuttingDown || runs.has(threadId)) return;
         const thread = await threads.get(threadId);
-        if (thread?.restartRecovery == null || thread.status !== "interrupted" ||
-          thread.archivedAt != null || thread.transition != null || thread.workspace?.reclaimed === true ||
-          thread.outcome != null || pendingHumanStatus(thread.messages) != null) return;
+        if (thread?.restartRecovery == null || !mayRunNow(thread, RUN_CHECKS.resume) ||
+          pendingHumanStatus(thread.messages) != null) return;
         try {
           // A crashed runtime cannot be continued by replaying its tool results.
           // Keep the last completed native session but start a fresh prompt turn.
@@ -1761,8 +1761,7 @@ export function createRunManager(options: {
           if (shuttingDown || pending.abort.signal.aborted) return;
           if (error instanceof ConflictError && (error.code === "recovery_superseded" || error.code === "thread_compacting")) return;
           let fresh = await threads.get(threadId);
-          if (fresh == null || runs.has(threadId) || fresh.archivedAt != null || fresh.transition != null ||
-            fresh.outcome != null || fresh.workspace?.reclaimed === true || fresh.workspaceState != null) return;
+          if (fresh == null || runs.has(threadId) || !mayRunNow(fresh, RUN_CHECKS.resumeFailed)) return;
           // The record may have landed before its index write failed. No engine
           // owns this turn: restore the same claim, keeping its message for retry.
           if (fresh.status === "running" && fresh.messages.findLast(message => message.role === "user")?.id === thread.restartRecovery) {

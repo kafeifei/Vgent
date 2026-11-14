@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isToolUIPart, type UIMessage } from "ai";
 import { ConflictError, NotFoundError } from "../errors.js";
 import { repairMessageUsage } from "../message-usage.js";
+import { mayRunNow, RUN_CHECKS } from "../runs/eligibility.js";
 import type {
   ApplyUndoRecord,
   ChangeStats,
@@ -515,8 +516,7 @@ export function createThreadStore(dataDir: string, log: Logger = silentLogger): 
           throw new ConflictError("任务状态在这期间有了变化，没有覆盖", "thread_changed");
         }
         if (patch.consumeRestartRecovery != null && (current.restartRecovery !== patch.consumeRestartRecovery ||
-          current.status !== "interrupted" || current.archivedAt != null || current.transition != null ||
-          current.workspace?.reclaimed === true || current.workspaceState != null || current.outcome != null)) {
+          !mayRunNow(current, RUN_CHECKS.claimRecovery))) {
           throw new ConflictError("任务状态已改变，取消自动继续", "recovery_superseded");
         }
         const next: ThreadRecord = {

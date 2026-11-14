@@ -5,6 +5,7 @@ import { pendingHumanStatus } from "../restart.js";
 import type { ThreadStore } from "../store/threads.js";
 import type { Logger, ThreadMessageMetadata, ThreadStatus } from "../types.js";
 import { silentLogger } from "../types.js";
+import { mayRunNow, RUN_CHECKS } from "./eligibility.js";
 import { withTurnEnd } from "./history.js";
 import { RESTART_INTERRUPT_TEXT, RESTART_PENDING_TOOL_TEXT } from "./texts.js";
 import { closePendingToolParts } from "./tool-parts.js";
@@ -106,8 +107,7 @@ export async function recoverInterruptedThreads(threads: ThreadStore, registry: 
           )
           .map((item) => ({ ...item, accepted: false, delivering: false, promoting: false, claimed: false })),
         status: "interrupted",
-        restartRecovery: recoverable && summary.archivedAt == null &&
-          summary.transition == null && summary.workspace?.reclaimed !== true && summary.outcome == null &&
+        restartRecovery: recoverable && mayRunNow(summary, RUN_CHECKS.bootRecovery) &&
           record.messages.some(message => message.role === "user")
           ? (record.restartRecovery ?? randomUUID()) : undefined,
         error: summary.status === "interrupted" ? (record.error ?? RESTART_INTERRUPT_TEXT) : RESTART_INTERRUPT_TEXT,

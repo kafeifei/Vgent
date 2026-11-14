@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acquireDraft, DraftSync, draftRefusedNotice, NEW_TASK_DRAFT, pruneDrafts, useDraft, type DraftAttachment, type DraftPayload, type DraftValue } from "./drafts";
+import { acquireDraft, DraftSync, draftRefusedNotice, NEW_TASK_DRAFT, pruneDrafts, retryUnsavedDrafts, useDraft, type DraftAttachment, type DraftPayload, type DraftValue } from "./drafts";
 import { renderHook } from "./testing/renderHook";
 
 const KEY = "t1";
@@ -255,6 +255,56 @@ describe("DraftSync 写回", () => {
     sync.edit("第一次写不上去，再敲一个字");
     vi.advanceTimersByTime(300);
     expect(transport.puts).toEqual([{ key: KEY, text: "第一次写不上去，再敲一个字", keepalive: false }]);
+  });
+});
+
+describe("retryUnsavedDrafts 服务回来之后", () => {
+  it("writes what a failed write left behind, without waiting for another keystroke", async () => {
+    const transport = fakeTransport();
+    const lease = acquireDraft(KEY, transport, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    transport.failNext();
+    lease.sync.edit("服务不在的时候打的字");
+    vi.advanceTimersByTime(300);
+    await lease.sync.settled();
+    expect(transport.puts).toEqual([]);
+
+    retryUnsavedDrafts(transport);
+    await lease.sync.settled();
+    expect(transport.puts).toEqual([{ key: KEY, text: "服务不在的时候打的字", keepalive: false }]);
+    expect(lease.sync.unsaved).toBe(false);
+
+    // Nothing left to say: being told again writes nothing.
+    retryUnsavedDrafts(transport);
+    expect(transport.puts).toHaveLength(1);
+    lease.release();
+  });
+
+  it("also saves a draft whose view has gone, and leaves every saved one alone", async () => {
+    const transport = fakeTransport();
+    const saved = acquireDraft("saved", transport, () => {});
+    const left = acquireDraft("left", transport, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    saved.sync.edit("已经存好的");
+    vi.advanceTimersByTime(300);
+    await saved.sync.settled();
+
+    transport.failNext();
+    left.sync.edit("离开时没存上的");
+    left.release();
+    await left.sync.settled();
+    expect(transport.puts.map((put) => put.key)).toEqual(["saved"]);
+
+    retryUnsavedDrafts(transport);
+    await left.sync.settled();
+    expect(transport.puts.map((put) => put.key)).toEqual(["saved", "left"]);
+    expect(transport.puts.at(-1)?.text).toBe("离开时没存上的");
+    saved.release();
+  });
+
+  it("does nothing for a transport that holds no drafts", () => {
+    expect(() => retryUnsavedDrafts(fakeTransport())).not.toThrow();
   });
 });
 

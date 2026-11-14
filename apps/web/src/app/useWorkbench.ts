@@ -3,7 +3,7 @@ import type { FileUIPart } from "ai";
 import type { OptionsSet } from "@/components/modelChoices";
 import { isNoProject } from "@/lib/noProject";
 import { createClient, isTurnStartCancelled, type ModelPickPatch } from "@/lib/api";
-import { pruneDrafts } from "@/lib/drafts";
+import { pruneDrafts, retryUnsavedDrafts } from "@/lib/drafts";
 import { ThreadChats } from "@/lib/threadChats";
 import { useServerState } from "@/lib/useServerState";
 import { useToast } from "@/lib/toast";
@@ -113,6 +113,10 @@ export function useWorkbench(token: string) {
   useEffect(() => {
     if (state.connected) pruneDrafts([...state.threads.map((entry) => entry.id), ...(justCreated == null ? [] : [justCreated.id])]);
   }, [justCreated, state.connected, state.threads]);
+  // What was typed while the server was away is saved the moment it is back.
+  useEffect(() => {
+    if (state.connected) retryUnsavedDrafts(client);
+  }, [client, state.connected]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [view, setView] = useState<View>(() => (readThreadFromUrl() == null ? "empty" : "thread"));
   const [left, setLeft] = useState<LeftMode>(() => isNarrowLayout() ? "off" : "on");

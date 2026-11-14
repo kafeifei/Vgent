@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireDraft } from "@/lib/drafts";
 import { ToastProvider } from "@/lib/toast";
 import { renderTree, type Tree } from "@/lib/testing/renderTree";
 import type { Project, Settings, ThreadStatus, ThreadSummary } from "@/lib/types";
@@ -210,6 +211,39 @@ describe("从侧栏移除", () => {
     await sync();
     expect(bench.now().activeProjectId).toBe("p2");
     expect(bench.toasts()).toEqual(["项目里还有任务在进行，先处理或停止"]);
+  });
+});
+
+describe("草稿", () => {
+  it("saves what was typed while the server was away as soon as the connection is back", async () => {
+    const remote = server();
+    remote.answers.set("GET /drafts/new", { body: { text: "", attachments: [] } });
+    const bench = await mount({ threads: [] });
+    const writes = () => remote.asked.filter((key) => key === "PUT /drafts/new").length;
+    const lease = acquireDraft("new", bench.now().client, () => {});
+    await sync();
+
+    // The server is gone: the write fails and the state stream drops.
+    remote.answers.set("PUT /drafts/new", { status: 503 });
+    lease.sync.edit("服务不在的时候打的字");
+    lease.sync.flush();
+    await lease.sync.settled();
+    await bench.tree.act(() => FakeEventSource.instances.at(-1)?.onerror?.());
+    expect(bench.now().state.connected).toBe(false);
+    expect(writes()).toBe(1);
+    expect(lease.sync.unsaved).toBe(true);
+
+    // It is back where it was, and the page reconnects by itself (first retry: 500 ms).
+    remote.answers.delete("PUT /drafts/new");
+    const sources = FakeEventSource.instances.length;
+    await bench.tree.act(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+    expect(FakeEventSource.instances.length).toBe(sources + 1);
+    await bench.push({ threads: [] });
+    await lease.sync.settled();
+    expect(bench.now().state.connected).toBe(true);
+    expect(writes()).toBe(2);
+    expect(lease.sync.unsaved).toBe(false);
+    lease.release();
   });
 });
 

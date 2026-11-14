@@ -140,6 +140,14 @@ fn build_key(workbench: &Path) -> Result<String, String> {
     Ok(format!("{hash:016x}"))
 }
 
+/// The build a workbench directory holds right now, or `None` when it no longer
+/// holds one. A launch compares this against what it started from before it
+/// starts its server a second time: a clone keeps its build for as long as it
+/// exists, the bundle's own directory changes with the App that is installed.
+pub fn build_id(root: &Path) -> Option<String> {
+    build_key(root).ok()
+}
+
 fn node_key(root: &Path) -> Option<String> {
     let runtime: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("server/runtime.json")).ok()?).ok()?;
@@ -270,6 +278,25 @@ mod tests {
         let new = snapshot(&workbench, &data);
         assert_ne!(new, old);
         assert_eq!(fs::read_to_string(new.join("server/dist/main.js")).unwrap(), "server of new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_bundle_is_another_build_and_a_clone_stays_the_one_it_was() {
+        let dir = scratch("build-id");
+        let app = dir.join("Vgent.app");
+        let data = dir.join("data");
+        let in_place = bundle(&app, "old", "22.0.0-x");
+        let clone = snapshot(&in_place, &data);
+        let (bundle_id, clone_id) = (build_id(&in_place), build_id(&clone));
+        assert!(bundle_id.is_some() && clone_id.is_some());
+        fs::rename(&app, dir.join("retired.app")).unwrap();
+        bundle(&app, "new", "22.0.0-x");
+        assert_eq!(build_id(&clone), clone_id);
+        assert_ne!(build_id(&in_place), bundle_id);
+        // A clone another launch pruned names no build at all.
+        fs::remove_dir_all(&clone).unwrap();
+        assert_eq!(build_id(&clone), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

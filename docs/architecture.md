@@ -24,6 +24,17 @@ App 包含 Rust/Tauri 可执行文件、初始化页和不压缩的完整工作�
 
 pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并验证 SHA-512，放入随 App 内置的工作台 archive，与 Node 一起安装；Rust 将它加入后端 PATH 并设置 VGENT_PNPM_DIR，harness 不依赖用户额外安装 pnpm。Claude Code / OpenCode 的首次安装由服务端采用官方 bootstrap recipe，在临时目录冻结安装、验证 CLI、改写 pnpm 绝对路径、原子发布后写入官方 marker；手动安装和首次任务共享 promise。状态、错误及中断意图由原有运行时管理器维护，升级和回退继续拒绝正在使用的引擎。所有安装与检查操作放在 /api/runtimes 下，远程会话只能读状态。
 
+### 内置服务意外退出后自动重启（2026-11-14）
+
+落在任务生命周期第 3 步（执行）：跑了几个小时没人看的任务，内置服务一死，壳原来只弹窗然后退出，没人在场就没人重新打开。现在壳的看门线程（`main.rs` 的 `watch_backend`）发现服务不是被它停掉的，就自己再起一个；服务端启动时的异常恢复照旧把被打断的回合关掉并自动继续，不需要窗口参与。
+
+- **原地重启，不换地址**：新进程用死掉那个的端口（`--port <原端口>`）和 token（环境变量 `VGENT_RESTART_TOKEN`：只在 `VGENT_DESKTOP=1` 时认，格式不对就忽略并照常 mint，读完立刻从 `process.env` 删掉，引擎和工具子进程继承不到）。窗口里的页面不重新加载：`/api/state` 的 SSE 本来就按 0.5–8 秒退避重连，token 没变所以不会掉回 token 页；重连后的快照让 `ThreadChats` 重新读历史、接上续跑的流。输入框里的草稿留在页面内存里，没送到的那次保存在连回来的那一刻补上（`useWorkbench` 在 `connected` 变回 true 时调 `drafts.ts` 的 `retryUnsavedDrafts`）。没选「换端口再导航」：端口是页面源的一部分，重新加载会丢掉还没同步的草稿和当前视图。万一服务回来的地址或 token 和窗口手里的不一样（按现在的服务端不会发生），壳更新 `connection`，像首次启动那样把窗口导航过去。
+- **只重启意外退出**：退出流程先置 `closing` 再把 backend 从槽里取走，看门线程看不到被它停掉的进程；等待和启动的每一步都查 `closing`，启动时握着 backend 槽的锁并登记在 `RuntimeState` 上，退出的 `cancel()` 像对首次启动一样杀掉正在起的进程组。首次启动失败不经过看门线程，仍是初始化页的错误和「重试」。重启用首次启动时定下的工作台目录，不重新定位；目录里的版本（`runtime::build_id`）和启动时不一样（没克隆成、直接从包里跑，而 Vgent.app 又被替换了）就不重启。
+- **有上限**：`restart.rs` 的 `RestartPolicy`，10 分钟内最多 3 次，分别等 1、5、15 秒。超过，或者重启的那一次没起来（端口被占、握手超时），就是原来的弹窗加退出，不再试。
+- **日志**：`logs/server.log` 里的 `[desktop]` 行：退出状态、第几次、等多久，接着是「重新启动内置服务，进程 N，沿用端口 P」和「内置服务已自动重启」；放弃时写原因。
+- **没做**：死掉的服务留下的子进程不清理，和重新打开 Vgent 时一样。
+- **验证**：策略有单测；看门线程连同重启、退出竞争、端口被占、版本被替换，用替身服务（同样的 `--port` / token / `connection.json` / SIGTERM 约定）跑过，这些测试需要内置 Node，默认 `ignore`（`cargo test -- --ignored`）。另外在临时数据目录上对真的 server 跑过一次：SIGKILL 后 1.7 秒回到原端口、原 token 仍被接受；浏览器里开着的页面显示「连接断开」后自己连回来，没有重新加载，断开期间打的字在连回来时存上（`retryUnsavedDrafts`，以前要等下一次按键）。装好的 App 里没有实测过。
+
 ## 三个决策
 
 **0. 主线只有三条边界清楚的路。** Claude Code 原生、Codex 原生、自研引擎（API key / Gateway / Codex 订阅）。每条路里循环、工具、模型属于同一方，不做跨方混搭。
@@ -156,7 +167,7 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 - **持久化**：`~/.vgent/` 下**一个线程一个文件** `threads/<id>.json` 加小索引，设置和项目单独存。**不做** freecode 那种整库单文件每 40ms 全量重写；写用 temp + rename 并 fsync 父目录；解析失败把坏文件改名 `.corrupt-<ts>` 后继续，不 exit。**运行中的保存走追加日志**（2026-11-14，`store/threads.ts`）：回合每秒存一次，变的只是对话末尾（开头那条消息的运行记录和正在写的回答），原来每次读回、解析、整份重写线程文件，代价随任务大小增长。现在回合开始、结束以及其它任何字段的改动仍然整份写 `threads/<id>.json`（格式没变），其间的保存只往 `threads/<id>.live.jsonl` 追加变了的片段，已经定稿的片段只写一次；每次整份写入都会丢掉这份日志，日志超过 4 MB 或改动不在对话末尾时退回整份写。同进程的读取拿到最新一次保存；崩溃后的进程读取时把日志叠回它所基于的那一版文件上（按文件的 `updatedAt` 认，不是那一版就不用），下一次整份写入把它并进文件。被崩溃截断的最后一行丢弃。线程 id 会成为文件名（`threads/<id>.json`、`plans/<id>.md`、`attachments/<id>`），只认 `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`（`store/threads.ts` 的 `isThreadId`）：Hono 会把路由参数里的 `%2F` 解码，所以 `app.ts` 在 `/api/threads/:id*`、`/api/chat/:threadId*` 前面挂了中间件，`threads` / `plans` store 自己也 `assertThreadId`，不合格的当作不存在，回 404 `thread_not_found`。删任务时 `outputs/<id>` 一起删。
 - **错误**：typed error 带 `status`，HTTP 层按类型映射。**不用**正则匹错误文案判状态码。
 - **状态**：所有 provider / 认证 / 目录配置通过 `createXxx(dataDir)` 注入，无模块级可变状态。
-- **认证**：始终 mint token 写入 `connection.json`，不区分桌面与否。
+- **认证**：始终 mint token 写入 `connection.json`，不区分桌面与否。唯一的例外是桌面壳重启意外退出的服务（2026-11-14）：新进程沿用壳交给它的原 token，见「内置服务意外退出后自动重启」。
 - **远程会话**：远程网关转发的请求带 `x-vgent-remote`，`app.ts` 排在所有路由前的中间件按 `remote/policy.ts` 处理：`isHostOnly` 判出的主机专属操作回 403 `remote_forbidden`（`/api/remote`、`/api/projects/pick`、`/api/computer-use`、`/api/settings/allowlist`、`/api/settings/engine-options`、`/api/accounts/*` 读写都拒；`/api/providers`、`/api/subscriptions`、`/api/runtimes`、`/api/accounts` 只许读；`PUT /api/settings` 只许默认引擎、默认模型、默认运行位置、主题、密度五个字段）；设置路由的回包换成 `redactSettingsForRemote` 的失败即关视图；状态 SSE 的客户端分本机、远程两类，各建各的 payload、各自失败；读文件的四个路由和远程添加项目经 `createHostStores` 拒绝数据目录（任务区除外）、`~/.vgent/harness`、Codex home、Claude 的 `.credentials.json` 和 OpenCode 的 `auth.json`。细节见 `docs/remote-control.md` 的「边界」。
 - **任务运行**：run 的 finally 里先释放槽位再做可能抛错的清理，`run.done` 创建时就挂 catch。
 - **运行中不让系统空闲睡眠**（2026-11-14，`keep-awake.ts`）：落在任务生命周期第 3 步（执行）——派出去的活没人碰键盘时，macOS 会按空闲睡眠，回合停在半路。有回合在跑时 server 持有一个 `caffeinate -i -w <自己的 pid>`，最后一个回合结束就放掉；等审批、等回答不算在跑。它绑在 server 进程上，server 退出它也退出。合盖照样睡，那由硬件决定。只在 macOS 上做；`caffeinate` 起不来就记一条警告、不再重试。`createApp` 默认不带它，`main.ts` 才传，所以测试不会碰电源设置。

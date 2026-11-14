@@ -423,6 +423,18 @@ export function acquireDraft(
   };
 }
 
+/**
+ * The server answers again after being away — the desktop shell restarts one
+ * that died, and this page just reconnects to it. A write that failed meanwhile
+ * is otherwise only retried by the next keystroke, and the text typed during
+ * the gap would sit in this window alone until then. It goes up now.
+ */
+export function retryUnsavedDrafts(transport: DraftTransport): void {
+  for (const session of sessions.get(transport)?.values() ?? []) {
+    if (session.sync.unsaved) session.sync.flush();
+  }
+}
+
 export interface Draft {
   value: string;
   attachments: DraftAttachment[];

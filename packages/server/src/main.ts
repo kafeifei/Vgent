@@ -112,6 +112,28 @@ export function watchParentExit(options: {
   return timer;
 }
 
+/** Handed over by the desktop shell when it restarts a server that died under it. Named in `backend.rs` too. */
+const RESTART_TOKEN_ENV = "VGENT_RESTART_TOKEN";
+
+/** What this server mints, and what the shell's `validate_ready` accepts back. */
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{32,128}$/;
+
+/**
+ * The window the desktop shell already shows only knows the address and token
+ * of the server that died. So the shell starts the replacement on the same
+ * `--port` and hands it the same token here; the page's own reconnect then
+ * finds it, with nothing in the window reloaded.
+ *
+ * Only from the shell, and only a token that looks like one of ours; anything
+ * else is ignored and a new one minted, as on every other start. The variable
+ * is dropped either way, so no engine or tool this process starts inherits it.
+ */
+export function takeRestartToken(env: Record<string, string | undefined>, desktop: boolean): string | undefined {
+  const handed = env[RESTART_TOKEN_ENV];
+  delete env[RESTART_TOKEN_ENV];
+  return desktop && handed != null && TOKEN_SHAPE.test(handed) ? handed : undefined;
+}
+
 function openBrowser(url: string): void {
   const cmd = process.platform === "darwin" ? "open" : "xdg-open";
   execFile(cmd, [url], () => {});
@@ -139,13 +161,14 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const webDist = resolveWebDist(explicitWebDist, defaultWebDist(import.meta.url));
   // The desktop shell drains our stdio into its own log; the token must not land there.
   const desktop = process.env.VGENT_DESKTOP === "1";
+  const restartToken = takeRestartToken(process.env, desktop);
 
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   // Before `createApp`: loading the store runs migrations and rewrites files, so
   // this process must own the data directory before it touches anything in it.
   const releaseLock = await acquireInstanceLock(dataDir);
   try {
-    const token = randomBytes(32).toString("hex");
+    const token = restartToken ?? randomBytes(32).toString("hex");
     let localUrl: string | undefined;
     let remote: RemoteService | undefined;
     // One set of GitHub accounts, which remote access borrows from and the account page manages.

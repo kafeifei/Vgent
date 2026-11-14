@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INSTANCE_LOCKED_EXIT_CODE, InstanceLockedError } from "./instance-lock.js";
-import { boolFlag, defaultWebDist, describeStartupFailure, flagValue, resolveWebDist, shouldOpenBrowser, watchParentExit } from "./main.js";
+import { boolFlag, defaultWebDist, describeStartupFailure, flagValue, resolveWebDist, shouldOpenBrowser, takeRestartToken, watchParentExit } from "./main.js";
 
 const dirs: string[] = [];
 
@@ -129,6 +129,34 @@ describe("watchParentExit", () => {
 
     vi.advanceTimersByTime(100);
     expect(onOrphaned).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("takeRestartToken", () => {
+  const token = "a".repeat(64);
+
+  it("comes back as the token the desktop shell handed over, and leaves nothing for child processes to inherit", () => {
+    const env: Record<string, string | undefined> = { VGENT_RESTART_TOKEN: token, PATH: "/usr/bin" };
+    expect(takeRestartToken(env, true)).toBe(token);
+    expect(env).toEqual({ PATH: "/usr/bin" });
+  });
+
+  it("is ignored outside the desktop shell, and dropped all the same", () => {
+    const env: Record<string, string | undefined> = { VGENT_RESTART_TOKEN: token };
+    expect(takeRestartToken(env, false)).toBeUndefined();
+    expect(env).toEqual({});
+  });
+
+  it("is ignored when it does not look like a token this server mints", () => {
+    for (const handed of ["", "short", "a".repeat(31), "a".repeat(129), `${"a".repeat(40)}/../x`, `${"a".repeat(40)} b`]) {
+      const env: Record<string, string | undefined> = { VGENT_RESTART_TOKEN: handed };
+      expect(takeRestartToken(env, true), JSON.stringify(handed)).toBeUndefined();
+      expect(env).toEqual({});
+    }
+  });
+
+  it("is undefined on every ordinary start", () => {
+    expect(takeRestartToken({}, true)).toBeUndefined();
   });
 });
 

@@ -24,6 +24,11 @@ struct ConnectionFile {
 /// Change both together.
 const INSTANCE_LOCKED_EXIT_CODE: i32 = 75;
 
+/// Mirrors `RESTART_TOKEN_ENV` in `packages/server/src/main.ts`: the token a
+/// restarted server must keep, so the window that is already open stays signed
+/// in. Change both together.
+const RESTART_TOKEN_ENV: &str = "VGENT_RESTART_TOKEN";
+
 #[derive(Clone)]
 pub struct BackendReady {
     pub url: Url,
@@ -176,6 +181,32 @@ impl Backend {
         data_dir: &Path,
         tracker: Option<&crate::runtime::RuntimeState>,
     ) -> Result<(Self, BackendReady), SpawnError> {
+        Self::start(node, script, web_dist, data_dir, tracker, None)
+    }
+
+    /// Starts the server again after it died under the app, on the port and with
+    /// the token of the one that died. The window that is already open only
+    /// knows those, and its page keeps trying them: it reconnects by itself,
+    /// with nothing reloaded. A port that cannot be had again is a failed start.
+    pub fn respawn(
+        node: &Path,
+        script: &Path,
+        web_dist: &Path,
+        data_dir: &Path,
+        tracker: Option<&crate::runtime::RuntimeState>,
+        previous: &BackendReady,
+    ) -> Result<(Self, BackendReady), SpawnError> {
+        Self::start(node, script, web_dist, data_dir, tracker, Some(previous))
+    }
+
+    fn start(
+        node: &Path,
+        script: &Path,
+        web_dist: &Path,
+        data_dir: &Path,
+        tracker: Option<&crate::runtime::RuntimeState>,
+        previous: Option<&BackendReady>,
+    ) -> Result<(Self, BackendReady), SpawnError> {
         if !node.is_file() || !script.is_file() {
             return Err("应用缺少内置运行时或后端资源，请重新构建完整的 Vgent.app。".into());
         }
@@ -187,7 +218,11 @@ impl Backend {
             // VGENT_DATA_DIR), otherwise the server silently exits without main.
             .arg(script.canonicalize().map_err(|e| format!("无法解析后端入口路径：{e}"))?)
             .arg("--port")
-            .arg("0")
+            .arg(
+                previous
+                    .and_then(|ready| ready.url.port())
+                    .map_or_else(|| "0".to_string(), |port| port.to_string()),
+            )
             .arg("--web-dist")
             .arg(web_dist)
             .current_dir(script.parent().ok_or("后端资源目录无效。")?)
@@ -205,6 +240,12 @@ impl Backend {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        // Only a restart names the token. Every other start mints its own,
+        // whatever the environment this app was launched from happens to carry.
+        match previous {
+            Some(ready) => command.env(RESTART_TOKEN_ENV, &ready.token),
+            None => command.env_remove(RESTART_TOKEN_ENV),
+        };
         if let Some(value) = path_with(node.parent()) {
             command.env("PATH", value);
         }
@@ -222,7 +263,13 @@ impl Backend {
         let stdout = child.stdout.take().ok_or("无法建立内置服务的日志管道。")?;
         let stderr = child.stderr.take().ok_or("无法建立内置服务的日志管道。")?;
         let log = ServerLog::open(data_dir);
-        log.line("desktop", &format!("启动内置服务，进程 {child_pid}"));
+        match previous.and_then(|ready| ready.url.port()) {
+            Some(port) => log.line(
+                "desktop",
+                &format!("重新启动内置服务，进程 {child_pid}，沿用端口 {port}"),
+            ),
+            None => log.line("desktop", &format!("启动内置服务，进程 {child_pid}")),
+        }
         let errors = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let error_tail = errors.clone();
         let (pipe_done, pipes_closed) = mpsc::channel();
@@ -315,6 +362,12 @@ impl Backend {
         self.child.try_wait().ok().flatten()
     }
 
+    /// The log this server's output goes to, for what the shell itself has to
+    /// say about it once it is gone.
+    pub fn log(&self) -> ServerLog {
+        self.log.clone()
+    }
+
     pub fn has_exited(&mut self) -> bool {
         self.exit_status().is_some()
     }
@@ -404,7 +457,7 @@ impl Backend {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn connection(url: &str) -> ConnectionFile {
@@ -441,7 +494,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         static NEXT_DIRECTORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory = std::env::temp_dir().join(format!(
@@ -453,7 +506,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn bundled_node() -> PathBuf {
+    pub(crate) fn bundled_node() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
             "binaries/vgent-node-{}-apple-darwin",
             std::env::consts::ARCH
@@ -591,6 +644,79 @@ setInterval(() => {{}}, 1000);
         // Recorded once, by the watcher; the later `shutdown` adds nothing.
         assert!(
             lines[lines.len() - 1].ends_with("[desktop] 内置服务意外退出（signal: 9 (SIGKILL)）"),
+            "{log}"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// What the open window holds is the address and token of the server that
+    /// died. The replacement is told both, and nothing else changes about a start.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs the bundled Node from scripts/prepare-desktop.mjs; run with --ignored"]
+    fn a_restart_asks_for_the_same_port_and_token_and_a_first_start_for_neither() {
+        let node = bundled_node();
+        assert!(
+            node.is_file(),
+            "未准备内置 Node（先跑 scripts/prepare-desktop.mjs）"
+        );
+        let directory = scratch("respawn");
+        let script = directory.join("main.js");
+        // A stand-in that does what the real server does with both: binds the
+        // port it was given, and keeps the token it was handed.
+        std::fs::write(
+            &script,
+            format!(
+                r#"const fs = require('node:fs');
+const http = require('node:http');
+const asked = process.argv[process.argv.indexOf('--port') + 1];
+const handed = process.env.VGENT_RESTART_TOKEN;
+const server = http.createServer((_, res) => res.end('ok'));
+server.listen(Number(asked), '127.0.0.1', () => {{
+  fs.writeFileSync({directory:?} + '/asked', JSON.stringify({{ asked, handed: handed ?? null }}));
+  fs.writeFileSync({directory:?} + '/connection.json', JSON.stringify({{version:1,url:'http://127.0.0.1:' + server.address().port,token:handed ?? 'b'.repeat(64),pid:process.pid}}));
+}});
+process.on('SIGTERM', () => process.exit(0));
+"#
+            ),
+        )
+        .unwrap();
+        let asked = || std::fs::read_to_string(directory.join("asked")).unwrap();
+
+        let (mut first, ready) = Backend::spawn(&node, &script, &directory, &directory)
+            .unwrap_or_else(|error| panic!("{}", error.message()));
+        assert_eq!(asked(), r#"{"asked":"0","handed":null}"#);
+        assert_eq!(ready.token, "b".repeat(64));
+        let port = ready.url.port().unwrap();
+        unsafe {
+            libc::kill(first.child.id() as i32, libc::SIGKILL);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !first.has_exited() {
+            assert!(Instant::now() < deadline, "stand-in never died");
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let previous = BackendReady {
+            url: ready.url.clone(),
+            token: "a".repeat(64),
+        };
+        let (mut second, again) =
+            Backend::respawn(&node, &script, &directory, &directory, None, &previous)
+                .unwrap_or_else(|error| panic!("{}", error.message()));
+        assert_eq!(
+            asked(),
+            format!(r#"{{"asked":"{port}","handed":"{}"}}"#, "a".repeat(64))
+        );
+        assert_eq!(again.url, ready.url);
+        assert_eq!(again.token, previous.token);
+        second.shutdown();
+        let log = std::fs::read_to_string(directory.join("logs/server.log")).unwrap();
+        assert!(
+            log.contains(&format!(
+                "[desktop] 重新启动内置服务，进程 {}，沿用端口 {port}",
+                second.child.id()
+            )),
             "{log}"
         );
         std::fs::remove_dir_all(directory).unwrap();

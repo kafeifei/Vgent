@@ -38,6 +38,7 @@ pnpm desktop:install        # 装到 /Applications/Vgent.app
 - 窗口直接导航到 `<url>/#token=<token>`，`apps/web` 自己从 hash 里取 token 存进 sessionStorage 再抹掉 hash，所以**不需要注入任何脚本**。API 调用是同源相对路径。
 - 数据目录跟命令行版完全一致：`VGENT_DATA_DIR` 优先，否则 `~/.vgent`。
 - 关窗口（⌘W、红色关闭按钮）不退出：`CloseRequested` → `prevent_close` → `hide()`。进程和内置服务都留着，任务继续跑；点 Dock 图标走 `RunEvent::Reopen` 再把窗口显示出来。真正退出是 ⌘Q、菜单「退出」和 AppleScript `quit`：`ExitRequested` 先 `GET /api/threads`，有任务还在跑、等审批或等回答就弹原生确认（默认按钮是「取消」，只有点「退出」才继续；问不到列表就照旧退出，不把人困住）。确认之后后台线程给子进程**进程组**发 SIGTERM（服务端据此停掉所有 run，让引擎落盘 resume state；还在等 worktree setup、没开跑的消息不再拖住退出，挪回排队、下次启动再发），最多等 20 秒，还不退就 SIGKILL 整组。`applicationWillTerminate` 里 `prevent_exit` 和后台线程都拦不住（回调一返回进程就没了），所以 `RunEvent::Exit` 里**同步**再停一次；`shutdown` 全程持锁，两条路撞上也只会排队。子进程意外退出时看门狗线程弹原生对话框并退出应用。
+- 内置服务意外退出（不是壳停掉的）时，壳在原端口、用原 token 把它重新起来，窗口里的页面自己连回去，不重新加载；10 分钟内最多 3 次（等 1、5、15 秒），超过或者起不来就弹「内置服务意外退出」并退出。每次都记在 `<dataDir>/logs/server.log` 的 `[desktop]` 行里。细节见 `docs/architecture.md` 的「内置服务意外退出后自动重启」。
 - 「添加仓库」的原生文件夹选择器也在服务端（`POST /api/projects/pick` → `osascript ... choose folder`），桌面和浏览器共用一份实现，webview 是远端 origin，不碰 Tauri IPC / capability。
 - 导航策略：只有服务自己的 origin 放行，其它 http(s) 用系统默认浏览器打开，`window.open` 一律拒绝。菜单里有「调试 → 开发者工具」。
 
@@ -77,7 +78,7 @@ cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml --example workbench-
 
 该工具克隆工作台、确认第二次启动复用同一副本、在副本上完成服务握手和关停，并清理其它副本。
 
-`backend.rs` 里四个要真起内置 Node 的测试（拉起并关停、启动失败留 stderr 尾巴、意外退出记信号、数据目录被占时立刻报「已在运行」）标了 `#[ignore]`：默认的 `cargo test` 只把它们报成 ignored，不算通过；没放好内置 Node 时加 `--include-ignored` 它们会失败，不会假装通过。只跑它们用 `-- --ignored`。CI 的 `desktop` job（`.github/workflows/ci.yml`）不跑 prepare 脚本（太重），而是把 `setup-node` 装的 Node 22 拷成 `binaries/vgent-node-<triple>`、建好空的 `resources/workbench`，再 `cargo test -- --include-ignored`。
+`backend.rs` 里五个要真起内置 Node 的测试（拉起并关停、启动失败留 stderr 尾巴、意外退出记信号、数据目录被占时立刻报「已在运行」、重启沿用原端口和 token）和 `main.rs` 里七个看门线程的测试（服务被杀后原地重启直到上限、重启后的退出、等待和启动期间的退出、端口被占、版本被替换、地址变了）标了 `#[ignore]`：默认的 `cargo test` 只把它们报成 ignored，不算通过；没放好内置 Node 时加 `--include-ignored` 它们会失败，不会假装通过。只跑它们用 `-- --ignored`。CI 的 `desktop` job（`.github/workflows/ci.yml`）不跑 prepare 脚本（太重），而是把 `setup-node` 装的 Node 22 拷成 `binaries/vgent-node-<triple>`、建好空的 `resources/workbench`，再 `cargo test -- --include-ignored`。
 
 ## 已知限制
 

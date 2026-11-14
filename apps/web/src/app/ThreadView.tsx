@@ -18,7 +18,6 @@ import { WorkLog } from "@/features/worklog/WorkLog";
 import { pendingQueue, type QueueItem } from "@/features/worklog/queue";
 import type { TurnActions } from "@/features/worklog/Turn";
 import { describeTool } from "@/features/worklog/toolMeta";
-import { pendingAutoApprovals } from "@/lib/autoApprove";
 import type { ApiClient } from "@/lib/api";
 import { useDraft } from "@/lib/drafts";
 import { previewKindOf } from "@/lib/preview";
@@ -221,17 +220,8 @@ function ThreadChatView({
     [actions, addToolApprovalResponse, addToolOutput, openFile, restoreCheckpoint, thread.id],
   );
 
-  // Every approval the global allowlist already answers, answered once. The
-  // `Chat`'s own `sendAutomaticallyWhen` then continues the turn, exactly as it
-  // does for a click on 允许.
-  const autoApproved = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    for (const id of pendingAutoApprovals(messages, allowlist)) {
-      if (autoApproved.current.has(id)) continue;
-      autoApproved.current.add(id);
-      void addToolApprovalResponse({ id, approved: true });
-    }
-  }, [addToolApprovalResponse, allowlist, messages]);
+  // 「一直允许」 is answered by the server (`answerAllowlisted`, and each engine's
+  // own approval policy), so it holds for a task nobody has open.
   // Stable: the composer debounces on this identity, and a streaming turn
   // re-renders this view constantly.
   const completeFiles = useCallback(

@@ -1,7 +1,7 @@
 import type { HarnessAgentContinueTurnState, HarnessAgentResumeSessionState } from "@vgent/engines";
-import { convertToModelMessages, type UIMessage } from "ai";
+import { convertToModelMessages, type TextStreamPart, type ToolSet, type UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
-import { createHarnessRunner, type HarnessSessionRuntime } from "./harness-runner.js";
+import { answerAllowlisted, createHarnessRunner, type HarnessSessionRuntime } from "./harness-runner.js";
 import type { EngineContext } from "./registry.js";
 
 function fixture(continuing = false) {
@@ -127,5 +127,77 @@ describe("shared harness runner", () => {
     expect(f.runtime.harnessAgent.continueStream).toHaveBeenCalledTimes(2);
     expect(f.runtime.harnessAgent.stream).not.toHaveBeenCalled();
     await f.runner.destroy();
+  });
+
+  type Part = TextStreamPart<ToolSet>;
+  const streamOf = (parts: unknown[]) =>
+    new ReadableStream<Part>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(part as Part);
+        controller.close();
+      },
+    });
+  const drain = async (stream: ReadableStream<Part>) => {
+    const parts: Part[] = [];
+    for await (const part of stream as unknown as AsyncIterable<Part>) parts.push(part);
+    return parts;
+  };
+  const call = (id: string, toolName: string, input: unknown) => ({ type: "tool-call", toolCallId: id, toolName, input, providerExecuted: true });
+  const request = (id: string, toolName: string, input: unknown) => ({ type: "tool-approval-request", approvalId: `approval-${id}`, toolCall: call(id, toolName, input) });
+  const finish = { type: "finish", finishReason: "stop", totalUsage: {} };
+
+  it("answers an allowlisted approval itself and goes on with the turn in the same stream", async () => {
+    const f = fixture();
+    f.runtime.harnessAgent.stream
+      .mockResolvedValueOnce({ stream: streamOf([{ type: "start" }, call("c1", "Bash", { command: "git status" }), request("c1", "Bash", { command: "git status" }), finish]) })
+      .mockResolvedValueOnce({ stream: streamOf([{ type: "start" }, { type: "tool-result", toolCallId: "c1", toolName: "Bash", output: "clean" }, { type: "text-delta", id: "t", text: "done" }, finish]) });
+    const ctx = { thread: { id: "thread-1" }, alwaysAllow: [], currentAllowlist: async () => ["Bash"], log: f.log } as unknown as EngineContext;
+    const runner = createHarnessRunner({ engine: f.runtime as unknown as HarnessSessionRuntime, ctx, label: "test", continuing: false });
+    const abortSignal = new AbortController().signal;
+    const parts = await drain((await runner.stream({ messages: [{ role: "user", content: "check" }], abortSignal })).stream);
+
+    expect(parts.map((part) => part.type)).toEqual(["start", "tool-call", "tool-approval-request", "tool-approval-response", "tool-result", "text-delta", "finish"]);
+    expect(parts[3]).toMatchObject({ approvalId: "approval-c1", approved: true });
+    // The second call is the answer a click on 允许 would have sent.
+    expect(f.runtime.harnessAgent.stream).toHaveBeenCalledTimes(2);
+    expect(f.runtime.harnessAgent.stream.mock.calls[1]![0]).toMatchObject({
+      session: f.runtime.session,
+      abortSignal,
+      messages: [
+        { role: "assistant", content: [{ type: "tool-call", toolCallId: "c1" }, { type: "tool-approval-request", approvalId: "approval-c1", toolCallId: "c1" }] },
+        { role: "tool", content: [{ type: "tool-approval-response", approvalId: "approval-c1", approved: true }] },
+      ],
+    });
+  });
+
+  it("leaves a request the list does not cover to the human, with the covered ones already approved", async () => {
+    const resume = vi.fn();
+    const parts = await drain(
+      answerAllowlisted(
+        streamOf([{ type: "start" }, request("c1", "Read", { path: "a" }), request("c2", "Bash", { command: "rm -rf build" }), finish]),
+        { allowlist: async () => ["Read"], resume },
+      ),
+    );
+    expect(parts.map((part) => part.type)).toEqual(["start", "tool-approval-request", "tool-approval-response", "tool-approval-request", "finish"]);
+    expect(parts[2]).toMatchObject({ approvalId: "approval-c1", approved: true });
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("passes a turn through untouched when nothing is allowlisted, and reads the list as it stands at each request", async () => {
+    const untouched = [{ type: "start" }, request("c1", "Bash", { command: "ls" }), finish];
+    expect(await drain(answerAllowlisted(streamOf(untouched), { allowlist: async () => [], resume: vi.fn() }))).toEqual(untouched);
+
+    // 「一直允许」 clicked on the first card: the second request, later in the same turn, is covered.
+    let list: string[] = [];
+    const resume = vi
+      .fn()
+      .mockImplementationOnce(async () => streamOf([{ type: "start" }, request("c2", "Edit", { path: "b" }), finish]))
+      .mockImplementationOnce(async () => streamOf([{ type: "start" }, finish]));
+    const first = answerAllowlisted(streamOf([{ type: "start" }, request("c1", "Edit", { path: "a" }), finish]), { allowlist: async () => list, resume });
+    expect((await drain(first)).map((part) => part.type)).toEqual(["start", "tool-approval-request", "finish"]);
+    list = ["Edit"];
+    const second = answerAllowlisted(await resume(), { allowlist: async () => list, resume });
+    expect((await drain(second)).map((part) => part.type)).toEqual(["start", "tool-approval-request", "tool-approval-response", "finish"]);
+    expect(resume).toHaveBeenCalledTimes(2);
   });
 });

@@ -81,6 +81,12 @@ export interface EngineContext {
   /** The global「一直允许」list, same resolution. Empty means nothing is pre-allowed. */
   alwaysAllow: string[];
   /**
+   * The same list as it stands now. A runner that outlives the moment it was
+   * built — one parked on an approval, or a long turn — asks here, so an entry
+   * added from an approval card applies to the rest of the turn.
+   */
+  currentAllowlist?(): Promise<readonly string[]>;
+  /**
    * True when this is a 计划 turn (`thread.mode === "plan"`). The factory has to
    * *enforce* it: run with a tool set that cannot write, and add the Plan
    * addendum to the prompt. Only an engine whose `capabilities.planMode` is true

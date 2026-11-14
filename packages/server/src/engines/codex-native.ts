@@ -187,6 +187,10 @@ export async function createNativeCodexRunner(
   }
 
   let turnId: string | undefined;
+  // 「一直允许」 as of the last time this runner was handed the turn. Read
+  // between requests, never inside one: two callbacks for one command must not
+  // interleave before each has claimed its card.
+  let allowlist: readonly string[] = ctx.alwaysAllow;
   let ended = false;
   let sink: ((part: Part) => void) | undefined;
   const buffered: Part[] = [];
@@ -362,7 +366,7 @@ export async function createNativeCodexRunner(
       toolOpen.set(id, { name, input });
       emit(toolCall);
     }
-    const automatic = ctx.permissionMode === "allow-all" || isAllowlisted({ toolName: name, input, allowlist: ctx.alwaysAllow })
+    const automatic = ctx.permissionMode === "allow-all" || isAllowlisted({ toolName: name, input, allowlist })
       || (type === "fileChange" && ctx.permissionMode === "allow-edits" && await isWorkspaceEdit(ctx.project.repoPath, input));
     if (ended) return;
     if (automatic) {
@@ -405,6 +409,8 @@ export async function createNativeCodexRunner(
       removeAbort = () => abortSignal.removeEventListener("abort", onAbort);
       try {
         if (streamError != null) throw streamError;
+        // An entry added from the card just answered applies to the rest of this turn.
+        allowlist = (await ctx.currentAllowlist?.()) ?? allowlist;
         if (abortSignal.aborted) { onAbort(); throw new Error("Codex turn aborted"); }
         if (turnId != null) {
           const last = messages.at(-1);

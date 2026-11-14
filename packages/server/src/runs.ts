@@ -925,6 +925,7 @@ export function createRunManager(options: {
           dataDir,
           permissionMode: permission.permissionMode,
           alwaysAllow: permission.alwaysAllow,
+          currentAllowlist: async () => effectivePermission(factory.descriptor.capabilities, await settings.get()).alwaysAllow,
           planMode: thread.mode === "plan",
           ...(harnessState != null ? { harnessState } : {}),
           // A parked runner was reused above, so reaching here with

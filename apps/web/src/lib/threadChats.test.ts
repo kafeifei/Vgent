@@ -401,6 +401,97 @@ describe("ThreadChats send refused with a 409 of its own", () => {
   });
 });
 
+describe("ThreadChats posts only what is new", () => {
+  const waiting: UIMessage = {
+    id: "a1",
+    role: "assistant",
+    parts: [
+      { type: "step-start" },
+      { type: "text", text: "x".repeat(20_000), state: "done" },
+      { type: "tool-bash", toolCallId: "c1", state: "approval-requested", input: { command: "ls" }, providerExecuted: true, approval: { id: "ap1" } },
+    ],
+  };
+  const stream = () => new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }), { status: 200, headers: { "content-type": "text/event-stream" } });
+
+  /** The thread's history is `history()`; the chat route answers `chat` and its request bodies are kept. */
+  function chatServer(history: () => ThreadRecord, chat: () => Response = stream) {
+    const bodies: string[] = [];
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/stream")) return new Response(null, { status: 204 });
+        if (url.includes("/api/chat/")) {
+          bodies.push(String(init?.body));
+          return chat();
+        }
+        reads.push(url);
+        return new Response(JSON.stringify(history()), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    return { bodies, reads };
+  }
+
+  it("a prompt goes up as the one message, whatever the chat already holds", async () => {
+    const { bodies } = chatServer(() => record(at(1), [message("m1"), waiting]));
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+
+    await chats.send(THREAD_ID, "新的一句", [{ type: "file", mediaType: "text/plain", url: "data:text/plain;base64,aGk=" }]);
+
+    expect(bodies).toHaveLength(1);
+    expect(JSON.parse(bodies[0]!)).toEqual({
+      message: { id: chat.messages.at(-1)!.id, role: "user", parts: [{ type: "file", mediaType: "text/plain", url: "data:text/plain;base64,aGk=" }, { type: "text", text: "新的一句" }] },
+    });
+    expect(bodies[0]!.length).toBeLessThan(300);
+  });
+
+  it("an answered approval goes up as the verdict, not as the message it sits in", async () => {
+    // The continuation's stream stays open, as a running turn's does: a chat whose
+    // request ended with the call still answered would post it again.
+    const running = () => new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "content-type": "text/event-stream" } });
+    const { bodies } = chatServer(() => record(at(1), [message("m1"), waiting]), running);
+    chats.focus(THREAD_ID);
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+
+    await chat.addToolApprovalResponse({ id: "ap1", approved: false, reason: "不用了" });
+    await vi.waitFor(() => expect(bodies).toHaveLength(1));
+
+    expect(JSON.parse(bodies[0]!)).toEqual({ answers: { messageId: "a1", approvals: [{ id: "ap1", approved: false, reason: "不用了" }], outputs: [] } });
+  });
+
+  it("reads the task again when its answer is turned down as stale, and says why", async () => {
+    // The record as this client loaded it, and as another window has since left it.
+    let current = record(at(1), [message("m1"), waiting]);
+    const moved = record(at(2), [message("m1"), { id: "a1", role: "assistant", parts: [{ type: "step-start" }, { type: "text", text: "别处已经处理完了", state: "done" }] }]);
+    const refusal = "这一步已经不在等回答了，任务有了新进展";
+    const { bodies, reads } = chatServer(
+      () => current,
+      () => new Response(JSON.stringify({ error: { code: "continuation_stale", message: refusal } }), { status: 409, headers: { "content-type": "application/json" } }),
+    );
+    chats.focus(THREAD_ID);
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+    // The snapshot this client has is the old one: an idle-looking record at the time it loaded.
+    chats.observeThreads([summary("idle", at(1), 2)]);
+    expect(reads).toHaveLength(1);
+
+    current = moved;
+    await chat.addToolApprovalResponse({ id: "ap1", approved: true });
+
+    await vi.waitFor(() => expect(chat.messages.at(-1)?.parts.at(-1)).toMatchObject({ text: "别处已经处理完了" }));
+    expect(reads).toHaveLength(2);
+    expect(errors.map((error) => error.message)).toEqual([refusal]);
+    expect(chat.status).toBe("ready");
+    expect(chat.error).toBeUndefined();
+    // Read again, not sent again.
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(bodies).toHaveLength(1);
+  });
+});
+
 describe("transportErrorText", () => {
   it("shows the server's own message instead of its JSON envelope", () => {
     const body = JSON.stringify({ error: { code: "invalid_messages", message: "消息格式不合法：第 2 条消息的 tool-read 一步" } });

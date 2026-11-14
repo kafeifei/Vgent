@@ -163,6 +163,14 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 - **harness 会话**：Claude Code 和 OpenCode 共用 `engines/harness-runner.ts` 的续跑、挂起、结束与清理；模型路由、认证、用量统计和流转换留在各自适配器。原生 Codex app-server 与自研引擎继续使用自己的生命周期。
 - **索引恢复**：任务正文是持久化的事实来源，`threads/index.json` 只是摘要索引；每次启动都核对正文并按需重建，修复正文与索引两次原子写之间中断造成的新增遗漏、旧状态或删除残留。
 - **端点**：`POST /chat/:threadId` 返回 UI message stream（`createAgentUIStreamResponse`）；`GET /chat/:threadId/stream` 续流；`GET /state` SSE 推项目、线程、审批、子代理状态；项目、线程、设置、worktree 的 REST。
+- **对话请求只带新增的部分**（2026-11-14，`chat-request.ts`、web 的 `lib/chatRequest.ts`）：SDK 的 transport 默认每次都把整个 `messages` 发上来，长任务每点一次「允许」就是几 MB，走远程隧道时全耗在上传上。对话 server 本来就存着，所以 `POST /chat/:threadId` 只收新增的那一样，历史一律用存下来的那份。
+  - **两种请求**：`{ message }` 是一条新的用户消息，开一个新回合；`{ answers: { messageId, approvals, outputs } }` 是对停在审批卡、提问卡上的那一轮的回答，接着那一轮跑。是新提问还是续跑由请求的字段说、由记录核对。
+  - **新提问**：`message` 必须是用户消息。id 已经在对话里的拒绝（409 `message_exists`），只有它正好是最后一条、还没人回答的提问时才算重发。
+  - **回答**（`answerOpenTurn`）：只能落在最后一条助手消息里正在等它的调用上。审批按审批 id 对上 `approval-requested` 才写入，记录里已经是同一个结论的算重复；卡已经不在、调用已经跑过、结论相反、`messageId` 不是最后一条，都是 409 `continuation_stale`，什么都不写。输出只写给 `input-available` 且不归引擎执行的调用，别的忽略。一样都没写进去时，还要求存着的这条消息本身就能续跑（`readyToContinue`，和 web 的 `shouldSendAutomatically` 是同一条规则的两端）。
+  - **客户端改不了记录里已有的内容**：助手消息的文字、工具入参、已有输出、审批请求本身都不从客户端取。
+  - **旧格式** `{ messages }` 照收，整个数组照旧校验，但只读最后一条并归到上面两种里（最后一条是助手消息就从里面取出回答）。和以前的差别是两种请求现在被拒绝：拿旧 id 改写前面的消息，拿一份过期的助手消息盖掉记录。
+  - **server 自己发起的回合**（排队派发、「发送」、自动继续）不经过这个路由，仍然可以用同一个 id 顶替自己先前写下的那条。
+  - **web**：用 transport 的 `prepareSendMessagesRequest` 整形请求；回答从最后一条助手消息上读出来，显示成已回答的就一定会发出去。收到 `continuation_stale` 时 `ThreadChats` 提示一句并立刻重读任务，不等下一次快照。两端一起跑的测试在 `apps/web/src/lib/chatWire.test.ts`。
 - **可重放流**：搬 freecode `server/chat-stream.ts` 的思路，每轮一个 chunk hub，持久化消息和所有重连客户端都从它重建。
 - **持久化**：`~/.vgent/` 下**一个线程一个文件** `threads/<id>.json` 加小索引，设置和项目单独存。**不做** freecode 那种整库单文件每 40ms 全量重写；写用 temp + rename 并 fsync 父目录；解析失败把坏文件改名 `.corrupt-<ts>` 后继续，不 exit。**运行中的保存走追加日志**（2026-11-14，`store/threads.ts`）：回合每秒存一次，变的只是对话末尾（开头那条消息的运行记录和正在写的回答），原来每次读回、解析、整份重写线程文件，代价随任务大小增长。现在回合开始、结束以及其它任何字段的改动仍然整份写 `threads/<id>.json`（格式没变），其间的保存只往 `threads/<id>.live.jsonl` 追加变了的片段，已经定稿的片段只写一次；每次整份写入都会丢掉这份日志，日志超过 4 MB 或改动不在对话末尾时退回整份写。同进程的读取拿到最新一次保存；崩溃后的进程读取时把日志叠回它所基于的那一版文件上（按文件的 `updatedAt` 认，不是那一版就不用），下一次整份写入把它并进文件。被崩溃截断的最后一行丢弃。线程 id 会成为文件名（`threads/<id>.json`、`plans/<id>.md`、`attachments/<id>`），只认 `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`（`store/threads.ts` 的 `isThreadId`）：Hono 会把路由参数里的 `%2F` 解码，所以 `app.ts` 在 `/api/threads/:id*`、`/api/chat/:threadId*` 前面挂了中间件，`threads` / `plans` store 自己也 `assertThreadId`，不合格的当作不存在，回 404 `thread_not_found`。删任务时 `outputs/<id>` 一起删。
 - **错误**：typed error 带 `status`，HTTP 层按类型映射。**不用**正则匹错误文案判状态码。

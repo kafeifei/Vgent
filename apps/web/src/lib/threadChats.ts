@@ -2,6 +2,7 @@ import { Chat } from "@ai-sdk/react";
 import { DefaultChatTransport, type ChatRequestOptions, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
 import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } from "./api";
 import { shouldSendAutomatically } from "./autoSend";
+import { chatRequestBody } from "./chatRequest";
 import { withResumePrelude } from "./resumeChunks";
 import type { ThreadRecord, ThreadStatus, ThreadSummary } from "./types";
 import { LIVE_STATUSES } from "./types";
@@ -32,6 +33,25 @@ export function transportErrorText(message: string): string {
   }
   return message;
 }
+
+/**
+ * The code of the server's refusal a transport error carries, read from the
+ * same envelope as `transportErrorText` reads the message from.
+ */
+function transportErrorCode(message: string): string | undefined {
+  try {
+    const body = JSON.parse(message) as { error?: { code?: string } };
+    return typeof body.error?.code === "string" ? body.error.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The 409 for answers the server had no use for: the turn they were given to is
+ * not the open one any more — another window answered first, or it was stopped.
+ */
+const CONTINUATION_STALE = "continuation_stale";
 
 function describeTransportError(error: Error): Error {
   const text = transportErrorText(error.message);
@@ -191,6 +211,11 @@ export class ThreadChats {
         api: `/api/chat/${threadId}`,
         headers,
         prepareReconnectToStreamRequest: ({ id }) => ({ api: `/api/chat/${id}/stream`, headers }),
+        // Only what is new goes up — the prompt, or the answers to what the
+        // turn stopped on — never the conversation the server already holds.
+        prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+          body: chatRequestBody(messages) ?? { ...body, id, messages, trigger, messageId },
+        }),
         // The chat routes bypass `api()`, so they report a rejected token here —
         // and this is also where a `send` learns whether the server took the
         // message at all. A GET is the resume, which decides nothing.
@@ -237,9 +262,27 @@ export class ThreadChats {
       sendAutomaticallyWhen: (options) => !this.detached.has(threadId) && shouldSendAutomatically(options),
       onError: (error) => {
         if (generation !== this.generation) return;
+        // Once the SDK has put the chat in its error state — it does that
+        // right after this callback returns.
+        if (transportErrorCode(error.message) === CONTINUATION_STALE) queueMicrotask(() => this.resync(threadId));
         this.onError(describeTransportError(error));
       },
     });
+  }
+
+  /**
+   * The server turned this chat's answers down because the task has moved on
+   * without it: what it holds — a card it shows as answered — is not what the
+   * record says. It is read again, the way the next snapshot would have it
+   * read, without waiting for one.
+   */
+  private resync(threadId: string): void {
+    this.hydratedAt.delete(threadId);
+    // A task waiting on the human is live with no stream to join, and was told
+    // so (204) for the very `updatedAt` it still has here.
+    this.idleAt.delete(threadId);
+    const summary = this.latest.get(threadId);
+    if (summary != null) this.reconcile(summary);
   }
 
   private history(threadId: string): Promise<ThreadRecord> {

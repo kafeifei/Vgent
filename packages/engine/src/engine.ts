@@ -7,6 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { fitContext, estimateTokens } from "./context.js";
 import { resolve, join } from "node:path";
 import { createModelRegistry, splitProviderModelSpec, type ProviderConfig } from "@vgent/providers";
+import type { BackgroundScope } from "@vgent/tools";
 import {
   ToolLoopAgent,
   asSchema,
@@ -33,8 +34,8 @@ export const CODEX_SUBSCRIPTION_PREFIX = "codex-subscription:";
 
 /**
  * The only tools a 计划 turn is given. Read-only by construction rather than by
- * policy: `write` / `edit` / `bash` / `coder` / `memory` and every MCP tool are
- * simply not in the set, so there is nothing for the model to be denied.
+ * policy: `write` / `edit` / `bash` / `background` / `coder` / `memory` and every
+ * MCP tool are simply not in the set, so there is nothing for the model to be denied.
  * `explore`'s own child is read-only too, and `askUserQuestions` / `updatePlan`
  * only ever reach the user interface.
  */
@@ -82,6 +83,13 @@ export interface VgentEngineOptions {
   alwaysAllow?: readonly string[];
   /** Extra guidance appended to the engine's own system prompt. */
   instructions?: string;
+  /**
+   * Where `bash`'s `run_in_background` starts its commands, and who ends them.
+   * The host owns it — an engine instance does not span a turn that pauses for
+   * the human — and must end the scope when the turn is over. Omitted, neither
+   * the parameter nor the `background` tool is offered. Needs `outputDir`.
+   */
+  background?: BackgroundScope;
   /** JSONL file the turn's messages are appended to. Omit for no persistence. */
   sessionFile?: string;
   /** Hard cap on loop steps, with the last one reserved for a hand-off. Unset means no cap. */
@@ -331,6 +339,8 @@ export function createVgentEngine(options: VgentEngineOptions): VgentEngine {
     providers: options.providers,
     plan,
     ...(plan ? { allowedTools: PLAN_TOOL_NAMES } : {}),
+    // Not in `setupOptions`: those are what the subagents are built from.
+    ...(options.background ? { background: options.background } : {}),
     canExecute: () => toolsMayRun,
     extraTools: {
       askUserQuestions: askUserQuestionsTool,

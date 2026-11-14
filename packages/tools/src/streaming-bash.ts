@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { tool } from "ai";
-import { createBashTool, bashOutputSchema, type BashToolDeps } from "./tools/bash.js";
+import { createBashTool, bashOutputSchema, bashStartedSchema, type BashToolDeps } from "./tools/bash.js";
 
 /** Coalesce progress while the consumer is busy; never buffer an unbounded event queue. */
 export function createStreamingBashTool(deps: BashToolDeps) {
@@ -8,7 +8,7 @@ export function createStreamingBashTool(deps: BashToolDeps) {
   return tool({
     description: base.description!,
     inputSchema: base.inputSchema,
-    outputSchema: z.union([bashOutputSchema, z.object({ status: z.literal("running"), stdout: z.string(), stderr: z.string() })]),
+    outputSchema: z.union([bashOutputSchema, bashStartedSchema, z.object({ status: z.literal("running"), stdout: z.string(), stderr: z.string() })]),
     execute: async function* (input, options) {
       let progress: { stdout: string; stderr: string } | undefined;
       let wake: (() => void) | undefined;

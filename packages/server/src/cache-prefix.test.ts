@@ -18,7 +18,8 @@ import { createThreadStore } from "./store/threads.js";
  * before it: the same tools, the same instructions, and the earlier messages
  * unchanged. Every request of a task is recorded here and checked against the
  * one before it, across steps and across turns, through everything a real task
- * does — the plan, memory, a nested AGENTS.md, a 插话, an approval.
+ * does — the plan, memory, a nested AGENTS.md, a 插话, a background command, an
+ * approval.
  */
 const dirs: string[] = [];
 afterEach(async () => {
@@ -200,6 +201,17 @@ for (const provider of ["codex-subscription.responses", "anthropic.messages"]) {
       };
       await f.turn("Run a command.", [{ tool: "bash", input: { command: "echo hi" } }, { text: "Ran it, and beta." }]);
       await f.turn("Anything left?", [{ text: "No." }]);
+
+      // 后台命令: started, listed, and stopped with its turn. What is running is
+      // only ever in tool results, never in the tools or the instructions.
+      await f.turn("Start something in the background.", [
+        { tool: "bash", input: { command: "sleep 30", run_in_background: true } },
+        { tool: "background", input: { action: "list" } },
+        { text: "Started." },
+      ]);
+      expect(JSON.stringify(f.script.calls.at(-1)!.prompt)).toContain('"status":"running"');
+      expect(f.runs.stats().background).toBe(0);
+      await f.turn("Still running?", [{ tool: "background", input: { action: "list" } }, { text: "No." }]);
 
       // An approval: the turn parks on it, the answer continues it.
       await f.settings.update({ runMode: "allow-reads" });

@@ -1,5 +1,5 @@
 import { isToolUIPart, type UIMessage } from "ai";
-import { describeTool, exitCodeOf, field, outputText, type ToolPart } from "@/features/worklog/toolMeta";
+import { backgroundStartOf, describeTool, exitCodeOf, field, outputText, type ToolPart } from "@/features/worklog/toolMeta";
 
 export type TerminalState = "running" | "done" | "error";
 
@@ -23,7 +23,10 @@ function toEntry(part: ToolPart): TerminalEntry {
   }
   if (part.state === "output-available") {
     const exitCode = exitCodeOf(part.output);
-    return { id, command, output: outputText(part.output), state: "done", ...(exitCode != null ? { exitCode } : {}) };
+    // Started in the background: the call is over, the command is not, and what it prints goes to its log.
+    const background = backgroundStartOf(part.output);
+    const output = background != null ? `后台运行 ${background.id}${background.log != null ? `\n日志 ${background.log}` : ""}` : outputText(part.output);
+    return { id, command, output, state: "done", ...(exitCode != null ? { exitCode } : {}) };
   }
   // input-streaming / input-available / approval-requested: still on its way.
   return { id, command, output: undefined, state: "running" };

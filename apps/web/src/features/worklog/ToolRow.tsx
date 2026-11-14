@@ -11,6 +11,7 @@ import {
   asChildToolPart,
   describeTool,
   diffStatOf,
+  backgroundStartOf,
   exitCodeOf,
   field,
   isToolStreaming,
@@ -122,6 +123,7 @@ export const ToolRow = memo(function ToolRow({
   const streaming = isToolStreaming(part);
   const exitCode = part.state === "output-available" ? exitCodeOf(part.output) : undefined;
   const stat = part.state === "output-available" ? diffStatOf(part.output) : undefined;
+  const background = part.state === "output-available" && backgroundStartOf(part.output) != null;
 
   return (
     <div>
@@ -158,6 +160,8 @@ export const ToolRow = memo(function ToolRow({
             <span className={cn("font-mono", exitCode !== 0 && "text-danger")}>exit {exitCode}</span>
           ) : streaming ? (
             "运行中"
+          ) : background ? (
+            "后台"
           ) : null}
         </span>
       </button>

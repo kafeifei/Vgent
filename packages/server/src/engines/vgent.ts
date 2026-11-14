@@ -211,6 +211,8 @@ export function createVgentEngineFactory(options: VgentEngineFactoryOptions = {}
           repoPath: ctx.project.repoPath,
           projectPath: ctx.projectPath,
           outputDir: join(ctx.dataDir, "outputs", ctx.thread.id),
+          // 后台命令 belong to the turn, which the run manager ends; nothing here stops them.
+          ...(ctx.background ? { background: ctx.background } : {}),
           ...(ctx.thread.taskState ? { taskState: ctx.thread.taskState } : {}),
           subagents: switches.subagents !== false,
           todos: switches.todos !== false,

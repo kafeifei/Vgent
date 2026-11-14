@@ -4,7 +4,7 @@ import { DataSection, StructuredData, ToolResult, isRecord } from "./StructuredD
 import { PlanList } from "@/features/plan/PlanList";
 import { planItemsOf } from "@/features/plan/plan";
 import { ChildTranscript, FileChip } from "@/features/worklog/ToolRow";
-import { asChildMessage, describeTool, diffStatOf, exitCodeOf, field, isToolStreaming, type ToolPart } from "@/features/worklog/toolMeta";
+import { asChildMessage, backgroundStartOf, describeTool, diffStatOf, exitCodeOf, field, isToolStreaming, type ToolPart } from "@/features/worklog/toolMeta";
 import { cn } from "@/lib/utils";
 
 /** The call a row in the log pointed at, or nothing once its thread is gone. */
@@ -35,7 +35,7 @@ export function ToolDetail({ part, onOpenFile }: { part: ToolPart | undefined; o
   const plan = planItemsOf(part);
   const extraInput = plan != null && isRecord(part.input) ? Object.fromEntries(Object.entries(part.input).filter(([key]) => !["items", "plan", "todos"].includes(key))) : null;
   const failed = part.state === "output-error" || (part.state === "output-available" && isRecord(part.output) && part.output.isError === true);
-  const status = part.interrupted ? "已中断" : part.state === "approval-requested" ? "等待审批" : part.state === "approval-responded" ? "审批已处理" : part.state === "output-denied" ? "已拒绝" : part.state === "output-error" ? "失败" : part.state === "output-available" ? (part.preliminary ? "运行中" : "已完成") : "运行中";
+  const status = part.interrupted ? "已中断" : part.state === "approval-requested" ? "等待审批" : part.state === "approval-responded" ? "审批已处理" : part.state === "output-denied" ? "已拒绝" : part.state === "output-error" ? "失败" : part.state === "output-available" ? (part.preliminary ? "运行中" : backgroundStartOf(part.output) != null ? "后台" : "已完成") : "运行中";
   const running = isToolStreaming(part);
   return (
     <div className="flex min-w-0 flex-col gap-md">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeTool, diffStatOf, exitCodeOf, outputText, toolTitle, withoutCd, type ToolPart } from "./toolMeta";
+import { backgroundStartOf, describeTool, diffStatOf, exitCodeOf, hasToolFailure, outputText, toolTitle, withoutCd, type ToolPart } from "./toolMeta";
 
 const part = (type: string, input: unknown): ToolPart =>
   ({ type, toolCallId: "c1", state: "output-available", input, output: {} }) as unknown as ToolPart;
@@ -34,6 +34,22 @@ describe("describeTool", () => {
     expect(describeTool({ ...call, title: "查看初始化实现" })).toMatchObject({ target: "查看初始化实现" });
     expect(describeTool({ ...call, title: "  " })).toMatchObject({ target: "提取界面实现片段" });
     expect(call.input).toEqual({ command, description: "提取界面实现片段" });
+  });
+
+  it("reads a background start as the command it is, and the background tool by what it does", () => {
+    const started = { status: "started", id: "bg-1a2b3c4d", pid: 4242, startedAt: "2026-11-14T00:00:00.000Z", outputFiles: { stdout: "/data/outputs/t/bg-1a2b3c4d.stdout.log", stderr: "/data/outputs/t/bg-1a2b3c4d.stderr.log" } };
+    const call = { ...part("tool-bash", { command: "pnpm dev", run_in_background: true }), output: started } as ToolPart;
+    expect(describeTool(call)).toMatchObject({ kind: "bash", verb: "$", target: "pnpm dev" });
+    // No exit code yet, and that is not a failure.
+    expect(exitCodeOf(started)).toBeUndefined();
+    expect(hasToolFailure(call)).toBe(false);
+    expect(backgroundStartOf(started)).toEqual({ id: "bg-1a2b3c4d", log: "/data/outputs/t/bg-1a2b3c4d.stdout.log" });
+    expect(backgroundStartOf({ stdout: "ok", exitCode: 0 })).toBeUndefined();
+    expect(backgroundStartOf({ status: "running", stdout: "" })).toBeUndefined();
+
+    expect(describeTool(part("tool-background", { action: "list" }))).toMatchObject({ kind: "other", verb: "后台命令", target: "" });
+    expect(describeTool(part("tool-background", { action: "stop", id: "bg-1a2b3c4d" }))).toMatchObject({ kind: "other", verb: "停止后台命令", target: "bg-1a2b3c4d" });
+    expect(toolTitle("background")).toBe("后台命令");
   });
 
   it("hands write/edit a file for the chip and falls back to the tool name", () => {

@@ -48,7 +48,13 @@ const INHERITED_ENV_KEYS = ["PATH", "HOME", "LANG"] as const;
  * an unattended `cat /dev/zero` would otherwise fill the disk before its
  * timeout. The file keeps the first `maxOutputBytes`.
  */
-const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+/** What a command stopped for printing too much is told, foreground or background. */
+export function outputLimitNote(maxOutputBytes: number): string {
+  const limit = maxOutputBytes >= 1024 * 1024 ? `${Math.round(maxOutputBytes / (1024 * 1024))} MiB` : `${Math.round(maxOutputBytes / 1024)} KiB`;
+  return `[Output exceeded ${limit}; the command was terminated.]`;
+}
 
 /** Without a storage directory nothing is written to disk, so the in-memory view is all there is. */
 const FALLBACK_VIEW_CHARS = 1_000_000;
@@ -204,9 +210,7 @@ async function runLocal(
         return;
       }
       if (outputLimited) {
-        const limit = maxOutputBytes >= 1024 * 1024 ? `${Math.round(maxOutputBytes / (1024 * 1024))} MiB` : `${Math.round(maxOutputBytes / 1024)} KiB`;
-        const note = `[Output exceeded ${limit}; the command was terminated.]`;
-        stderr = truncateKeepingEnds(`${stderr}\n${note}`, viewChars).text;
+        stderr = truncateKeepingEnds(`${stderr}\n${outputLimitNote(maxOutputBytes)}`, viewChars).text;
       }
       resolvePromise({
         exitCode: code ?? (signal ? 128 : 1),

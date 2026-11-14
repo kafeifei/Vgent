@@ -23,6 +23,22 @@ describe("collectTerminalEntries", () => {
     ]);
   });
 
+  it("shows a command started in the background as started, with where its log is", () => {
+    const messages = [
+      msg([
+        part("tool-bash", {
+          toolCallId: "c9",
+          state: "output-available",
+          input: { command: "pnpm dev", run_in_background: true },
+          output: { status: "started", id: "bg-1a2b3c4d", pid: 4242, startedAt: "2026-11-14T00:00:00.000Z", outputFiles: { stdout: "/data/outputs/t/bg-1a2b3c4d.stdout.log", stderr: "/data/outputs/t/bg-1a2b3c4d.stderr.log" } },
+        }),
+      ]),
+    ];
+    expect(collectTerminalEntries(messages)).toEqual([
+      { id: "c9", command: "pnpm dev", output: "后台运行 bg-1a2b3c4d\n日志 /data/outputs/t/bg-1a2b3c4d.stdout.log", state: "done" },
+    ]);
+  });
+
   it("reads a dynamic-tool shell call still running", () => {
     const messages = [
       msg([

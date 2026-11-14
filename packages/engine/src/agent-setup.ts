@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { createCodingTools } from "@vgent/tools";
+import { createCodingTools, type BackgroundScope } from "@vgent/tools";
 import { createOpenAIToolSearch, type ProviderConfig } from "@vgent/providers";
 import { toolSearch, type LanguageModel, type ToolSet } from "ai";
 import { agentInstructionsSection, loadScopedInstructions } from "./agent-instructions.js";
@@ -31,6 +31,12 @@ export function createAgentSetup(options: AgentSetupOptions & {
   plan?: boolean;
   interactive?: boolean;
   canExecute?: () => boolean;
+  /**
+   * Background commands, for the top-level agent only. Deliberately not part of
+   * `AgentSetupOptions`, which a parent hands on to its children: a subagent
+   * runs inside one tool call and has no turn of its own for them to belong to.
+   */
+  background?: BackgroundScope;
 }) {
   const repoPath = resolve(options.repoPath);
   const projectPath = options.projectPath ? resolve(repoPath, options.projectPath) : undefined;
@@ -41,6 +47,7 @@ export function createAgentSetup(options: AgentSetupOptions & {
     readRoots: [...new Set([...(options.readRoots ?? []), ...(options.skills ?? []).map((skill) => dirname(skill.path))])],
     ...(projectPath ? { writeRoots: [projectPath] } : {}),
     ...(options.outputDir ? { outputDir: options.outputDir } : {}),
+    ...(options.background ? { background: options.background } : {}),
   });
   for (const name of Object.keys(options.extraTools ?? {})) {
     if (name in coding) throw new Error(`Extra tool collides with built-in tool: ${name}`);

@@ -25,8 +25,11 @@ const INTERACTIVE_APPROVAL = `Some tool calls wait for the user's approval befor
  * `updatePlan` persists task state, and is approved as internal bookkeeping.
  * `memory` does write, but only inside its own directory outside the repository
  * — never the user's code — so asking for each note would be pure friction.
+ * `background` lists and stops the commands this turn started itself; what
+ * needed approval was starting them, and that is `bash`, judged by its command
+ * whether or not it runs in the background.
  */
-const READ_ONLY_TOOLS = new Set(["read", "grep", "glob", "explore", "toolSearch", "tool_search", "updatePlan", "memory"]);
+const READ_ONLY_TOOLS = new Set(["read", "grep", "glob", "explore", "toolSearch", "tool_search", "updatePlan", "memory", "background"]);
 const CUA_READ_ONLY_TOOLS = new Set([
   "cua__list_apps", "cua__list_windows", "cua__get_window_state", "cua__get_accessibility_tree",
   "cua__get_desktop_state", "cua__get_screen_size", "cua__get_cursor_position",

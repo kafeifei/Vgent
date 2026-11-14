@@ -2,7 +2,8 @@
  * `@vgent/tools` — the built-in coding tool executables: `read`, `write`,
  * `edit`, `bash`, `grep`, `glob`. Their input schemas are supersets of
  * `HARNESS_V1_BUILTIN_TOOLS` (`@ai-sdk/harness`) so they interoperate with
- * that cross-harness vocabulary.
+ * that cross-harness vocabulary. A host that can end them also gets background
+ * commands: `bash`'s `run_in_background` and the `background` tool.
  *
  * File tools (`read`/`write`/`edit`) and `bash` run against an
  * `Experimental_SandboxSession` when one is supplied, else against the host
@@ -14,11 +15,13 @@ import type { Experimental_SandboxSession, ToolSet } from "ai";
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { BackgroundScope } from "./background.js";
 import { createNodeFileSystem, createSandboxFileSystem, type FileSystemLike } from "./fs.js";
 import { createLocalRunner } from "./local-runner.js";
 import { isInsideGitMetadata, resolveToolPath, resolveWorkspacePath } from "./paths.js";
 import { createStreamingBashTool } from "./streaming-bash.js";
 import type { ObservedFiles } from "./mutations.js";
+import { createBackgroundTool } from "./tools/background.js";
 import { createBashTool, type Runner } from "./tools/bash.js";
 import { createEditTool } from "./tools/edit.js";
 import { createGlobTool } from "./tools/glob.js";
@@ -30,6 +33,15 @@ export { mutateFile } from "./mutations.js";
 export { foldFileName, isInsideGitMetadata, resolveToolPath, resolveWorkspacePath, type ResolvePathOptions } from "./paths.js";
 export { createNodeFileSystem, createSandboxFileSystem, type FileSystemLike, type FileStat } from "./fs.js";
 export { commandBaseEnv, createLocalRunner, type LocalRunner, type LocalRunOptions, type LocalRunResult } from "./local-runner.js";
+export {
+  createBackgroundCommands,
+  MAX_BACKGROUND_COMMANDS,
+  type BackgroundCommandInfo,
+  type BackgroundCommands,
+  type BackgroundCommandsOptions,
+  type BackgroundScope,
+  type BackgroundStartOptions,
+} from "./background.js";
 export { truncateKeepingEnds, type TruncatedText } from "./output.js";
 export { buildEditDiff, type EditOccurrence } from "./diff.js";
 export type { Runner } from "./tools/bash.js";
@@ -54,10 +66,17 @@ export interface CreateCodingToolsOptions {
   /** Additional explicitly configured project roots, subject to the tool approval mode. */
   writeRoots?: readonly string[];
   outputDir?: string;
+  /**
+   * Whoever ends the commands a turn leaves running. With it — and an
+   * `outputDir` for their logs, on the host — `bash` takes `run_in_background`
+   * and the `background` tool is added. See `createBackgroundCommands`.
+   */
+  background?: BackgroundScope;
 }
 
 /**
- * Builds the built-in coding `ToolSet`: `read`, `write`, `edit`, `bash`, `grep`, `glob`.
+ * Builds the built-in coding `ToolSet`: `read`, `write`, `edit`, `bash`, `grep`, `glob`,
+ * plus `background` when the host supplies one.
  */
 export function createCodingTools(options: CreateCodingToolsOptions): ToolSet {
   const { sandbox } = options;
@@ -68,6 +87,11 @@ export function createCodingTools(options: CreateCodingToolsOptions): ToolSet {
   const readRoots = roots([...fileRoots, ...(sandbox ? [] : (options.readRoots ?? [])), ...(options.outputDir && !sandbox ? [options.outputDir] : [])]);
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const preferRg = options.preferRg ?? true;
+
+  // The logs are files the agent reads back, so there is no background without
+  // somewhere `read` may open; a sandbox's commands are not this process's to end.
+  const background =
+    options.background != null && options.outputDir != null && !sandbox ? { scope: options.background, outputDir: options.outputDir } : undefined;
 
   const observed: ObservedFiles = new Map();
   const fs: FileSystemLike = sandbox ? createSandboxFileSystem(sandbox) : createNodeFileSystem();
@@ -152,7 +176,13 @@ export function createCodingTools(options: CreateCodingToolsOptions): ToolSet {
     }),
     write: createWriteTool({ fs, resolvePath: resolveForWrite, observed, ...(sandbox ? { mutationScope: sandbox } : {}) }),
     edit: createEditTool({ fs, resolvePath: resolveForEdit, ...(sandbox ? { mutationScope: sandbox } : {}) }),
-    bash: (sandbox ? createBashTool : createStreamingBashTool)({ runner, workDir, resolveDir: resolveForRead, maxOutputChars }),
+    bash: (sandbox ? createBashTool : createStreamingBashTool)({
+      runner,
+      workDir,
+      resolveDir: resolveForRead,
+      maxOutputChars,
+      ...(background ? { background } : {}),
+    }),
     grep: createGrepTool({ workDir, resolveDir: resolveHostDir, preferRg }),
     glob: createGlobTool({ workDir, resolveDir: resolveHostDir }),
   };
@@ -165,5 +195,7 @@ export function createCodingTools(options: CreateCodingToolsOptions): ToolSet {
       : `${sandbox && ["read", "write", "edit"].includes(name) ? "Sandbox" : "Host"} file access: paths resolve relative to ${JSON.stringify(workDir)} and are limited to that directory${paths.length > 1 ? ` plus ${JSON.stringify(paths.slice(1))}` : ""}.`;
     tools[name] = { ...definition, description: `${definition.description}\n${scope}` } as ToolSet[string];
   }
+  // Added after the loop: it touches no path, so it has no access boundary to state.
+  if (background) tools.background = createBackgroundTool(background.scope);
   return tools;
 }

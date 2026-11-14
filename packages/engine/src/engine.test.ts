@@ -2,6 +2,8 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV3CallOptions, LanguageModelV3Usage } from "@ai-sdk/provider";
+import { createBackgroundCommands } from "@vgent/tools";
+import { asSchema, type ToolSet } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -111,6 +113,30 @@ describe("createVgentEngine", () => {
     ]);
     // No `execute` is what makes the loop stop and hand the question to the UI.
     expect((agent.tools as Record<string, { execute?: unknown }>).askUserQuestions!.execute).toBeUndefined();
+  });
+
+  it("offers background commands to a turn that may run commands, and only when the host can end them", async () => {
+    const background = createBackgroundCommands().scope("task");
+    const outputDir = join(repoPath, "..", `outputs-${Date.now()}`);
+    const schemaOf = async (tools: ToolSet) => JSON.stringify(await asSchema(tools.bash!.inputSchema).jsonSchema);
+
+    const offered = createVgentEngine({ model: readThenAnswer("done"), repoPath, outputDir, background }).tools;
+    expect(Object.keys(offered)).toContain("background");
+    expect(await schemaOf(offered)).toContain("run_in_background");
+
+    // A 计划 turn has no shell at all, so neither a way to start one nor to stop one.
+    const plan = createVgentEngine({ model: readThenAnswer("done"), repoPath, outputDir, background, plan: true }).tools;
+    expect(plan).not.toHaveProperty("background");
+    expect(plan).not.toHaveProperty("bash");
+
+    // No host scope (the CLI), or nowhere for the logs: the parameter is not in the schema.
+    for (const tools of [
+      createVgentEngine({ model: readThenAnswer("done"), repoPath, outputDir }).tools,
+      createVgentEngine({ model: readThenAnswer("done"), repoPath, background }).tools,
+    ]) {
+      expect(tools).not.toHaveProperty("background");
+      expect(await schemaOf(tools)).not.toContain("run_in_background");
+    }
   });
 
   it("adds the memory tool only when a memory directory is given", async () => {

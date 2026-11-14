@@ -1,4 +1,5 @@
 import { classifyFailure } from "@vgent/engine";
+import { createBackgroundCommands, type BackgroundCommands } from "@vgent/tools";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getHarnessErrorMessage } from "@ai-sdk/harness/agent";
@@ -286,6 +287,8 @@ export interface RunManagerStats {
   parked: number;
   /** Starts that are not yet runs. */
   pendingStarts: number;
+  /** 后台命令 still running, over every task. */
+  background: number;
 }
 
 export interface RunManager {
@@ -397,6 +400,8 @@ export function createRunManager(options: {
    * by itself, which is what a test that only drives turns by hand wants.
    */
   queue?: QueueStore;
+  /** 后台命令. The manager makes its own; a test hands one in to look inside it. */
+  background?: BackgroundCommands;
 }): RunManager {
   const { threads, projects, settings, registry, dataDir } = options;
 
@@ -485,6 +490,25 @@ export function createRunManager(options: {
    */
   const parked = new Map<string, ParkedEngine>();
   const deferredRecovery = new Set<string>();
+  /**
+   * 后台命令: what a turn's `bash` left running with `run_in_background`, keyed
+   * by task. They belong to the *logical* turn — the one that may park on an
+   * approval or a question and be continued by a later request — so they live
+   * here, in the process that outlives every runner, and not in an engine.
+   *
+   * The rule: a task has background commands only while it has a run or a
+   * parked engine. They are ended wherever a turn ends without parking (in
+   * `runTurn`: before the ending is written down, and in its `finally` for
+   * whatever got past that; and by a stop that gives up on an engine ignoring
+   * its abort signal), wherever a parked turn is given up (`releaseParked`, and
+   * a new prompt abandoning it in `runTurn`), under every exclusive host
+   * operation (`withIdleThread`: archive, delete, reclaim), and all of them in
+   * `stopAll`. The commands die with this process too, however it goes: see
+   * `createBackgroundCommands`.
+   */
+  const background = options.background ?? createBackgroundCommands();
+  const endBackground = (threadId: string): Promise<void> =>
+    background.end(threadId).catch((error: unknown) => log.warn(`停止线程 ${threadId} 的后台命令失败`, error));
   const lifecycle = createThreadLifecycle((id) => {
     if (runs.has(id) || finishing.has(id) || (pendingStarts.get(id)?.size ?? 0) > 0) return "running";
     return parked.has(id) ? "parked" : undefined;
@@ -762,6 +786,8 @@ export function createRunManager(options: {
     if (entry == null) return;
     parked.delete(threadId);
     await entry.runner.destroy().catch((error) => log.warn(`销毁挂起的引擎失败 (thread ${threadId})`, error));
+    // The turn nobody will continue takes what it left running with it.
+    await endBackground(threadId);
     await clearContinueFrom(threadId);
     const record = await threads.get(threadId).catch(() => undefined);
     if (record == null) return;
@@ -799,6 +825,11 @@ export function createRunManager(options: {
     const writeRun = <T>(work: () => Promise<T>): Promise<T | undefined> =>
       locked(writing, thread.id, async () => owns() ? work() : undefined);
     const updateRun = (patch: ThreadPatch) => writeRun(() => threads.update(thread.id, patch));
+    // 后台命令 of this turn. A retired run's were ended by the stop that retired
+    // it, and the task may be on its next turn by the time that run gets here.
+    const endTurnBackground = async (): Promise<void> => {
+      if (!run.retired) await endBackground(thread.id);
+    };
     let messages = withRunRecord(incoming, runRecord);
     const durableSteers = new Map<string, QueuedMessage>();
     const pushedSteers = new Set<string>();
@@ -992,6 +1023,11 @@ export function createRunManager(options: {
           messages = closePendingToolParts(messages, ABANDONED_TURN_TEXT);
           modelMessages = await convert();
         }
+        // 后台命令 belong to the logical turn, and a new prompt is a new one: the
+        // turn it abandons above takes its commands with it, and this one owns
+        // nothing yet. An answer that continues a turn never ends them here,
+        // whichever runner picks it up.
+        if (!continuesTurn) await endBackground(thread.id);
         // Read after the abandon path above, so a cleared `continueFrom` is
         // really gone by the time the runner could act on it.
         const harnessState = await threads.loadHarnessState(thread.id);
@@ -1016,6 +1052,7 @@ export function createRunManager(options: {
           steerApplied: (id) => hookBinding.current.steerApplied(id),
           saveTaskState: (state) => hookBinding.current.saveTaskState!(state),
           saveHarnessState: (state) => hookBinding.current.saveHarnessState(state),
+          background: background.scope(thread.id),
           log,
         });
       }
@@ -1143,6 +1180,10 @@ export function createRunManager(options: {
       run.completedNormally = status === "idle";
       if (!run.stopped) reportTurn(thread.engine, status !== "error", assistant);
       park = !run.stopped && (status === "awaiting-approval" || status === "awaiting-input");
+      // 后台命令 go before the task is written down as over, so that 空闲 means
+      // nothing of the turn is still running — and before its changes are counted.
+      // A turn that parks on the human keeps them.
+      if (!park) await endTurnBackground();
       // A turn that is over has nothing left that could finish a half-streamed
       // call: either the engine re-issued it in a later step, or it never will
       // (a denied approval ends the turn on the spot). A parked turn keeps its
@@ -1216,6 +1257,7 @@ export function createRunManager(options: {
       }
     } catch (error) {
       park = false;
+      await endTurnBackground();
       // The frozen turn is gone. That is not an engine failure to report as
       // one: the thread settles into the same interrupted shape a hard restart
       // leaves behind, with every pending call closed, so the client stops
@@ -1268,8 +1310,17 @@ export function createRunManager(options: {
       // or the client keeps an approval card for a turn that no longer exists.
       const stoppedWhileParking = park && run.stopped;
       if (stoppedWhileParking) park = false;
+      const parking = runner != null && !run.retired && park && !run.stopped && owns();
+      // 后台命令: every way a turn can end comes through here — answered, failed,
+      // stopped, interrupted — and only a turn that parks on the human is not
+      // over. The endings above have done this already, before they wrote the
+      // task's status; this is the one place none of them can get around (a 停止
+      // that lands while the turn is being written down as parked, say). Before
+      // the engine is put away and the end-of-turn snapshot taken, so nothing is
+      // still writing files under either.
+      if (!parking) await endTurnBackground();
       if (runner != null && !run.retired) {
-        if (park && !run.stopped && owns()) {
+        if (parking) {
           // Alive on purpose, and no harness file is written: `<id>.harness.json`
           // must keep the last *finished* turn's state.
           parked.set(thread.id, { runner, hooks: hookBinding, stateless: factory.statelessTurns === true });
@@ -1778,6 +1829,8 @@ export function createRunManager(options: {
     ]);
     if (timedOut) {
       log.warn(`线程 ${threadId} 在 ${stopTimeoutMs}ms 内没有停下，关闭引擎并隔离旧回合`);
+      // The turn is given up on without its `finally` having run.
+      await endBackground(threadId);
       await run.runner?.destroy();
       await run.flush?.();
       await locked(writing, threadId, async () => { run.retired = true; });
@@ -1902,6 +1955,10 @@ export function createRunManager(options: {
       if (shuttingDown) throw new ConflictError("服务正在退出", "server_stopping");
       const release = lifecycle.claim(threadId, action);
       try {
+        // The claim refuses a task with a turn running or parked, so there is
+        // nothing left to stop; an archive, a delete or a reclaim just never
+        // has to take that on trust.
+        await endBackground(threadId);
         return await work();
       } finally {
         release();
@@ -1963,6 +2020,9 @@ export function createRunManager(options: {
           await releaseParked(threadId, RESTART_PENDING_TOOL_TEXT, RESTART_INTERRUPT_TEXT);
         }),
       );
+      // A turn parked on a stateless engine is kept for the next launch, but
+      // nothing it left running is: no process of ours outlives this one.
+      await background.endAll().catch((error: unknown) => log.warn("停止后台命令失败", error));
     },
 
     stats() {
@@ -1970,6 +2030,7 @@ export function createRunManager(options: {
         runs: runs.size,
         parked: parked.size,
         pendingStarts: [...pendingStarts.values()].reduce((sum, group) => sum + group.size, 0),
+        background: background.running().length,
       };
     },
   };

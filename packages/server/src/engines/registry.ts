@@ -5,6 +5,7 @@ import type { CopilotModel } from "../accounts/copilot.js";
 import type { CopilotEndpoint } from "../accounts/copilot-relay.js";
 import type { EngineOutcome, TaskState } from "@vgent/engine";
 import type { ProviderAgent, ProviderProtocol } from "@vgent/providers";
+import type { BackgroundScope } from "@vgent/tools";
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 import type { EngineId, HarnessState, Logger, PermissionMode, Project, ThreadRecord } from "../types.js";
 import type { EngineDescriptor } from "./capabilities.js";
@@ -115,6 +116,12 @@ export interface EngineContext {
   steerApplied(messageId: string): Promise<void>;
   /** Where `finish()` writes the resume state. Injected so the factory never reaches for the store. */
   saveHarnessState(state: HarnessState): Promise<void>;
+  /**
+   * 后台命令: where this task's turn may leave commands running, for an engine
+   * whose shell tool runs in this process. The run manager owns them and stops
+   * them when the turn is over — a runner never has to.
+   */
+  background?: BackgroundScope;
   log: Logger;
 }
 

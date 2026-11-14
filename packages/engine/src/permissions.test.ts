@@ -124,6 +124,31 @@ describe("decideApproval", () => {
     expect(bash("allow-reads", "rm -rf /")).toBe("user-approval");
   });
 
+  it("judges a command started in the background exactly as the same command in the foreground", () => {
+    const commands = ["ls -la", "git status", "pnpm dev", "rm -rf build", "git push", "sleep 30 && echo done"];
+    const lists = [undefined, ["bash(pnpm dev)"], ["bash(git push)", "bash(rm)"]];
+    for (const mode of ["allow-reads", "allow-edits", "allow-all"] as const) {
+      for (const alwaysAllow of lists) {
+        for (const command of commands) {
+          const options = { mode, toolName: "bash", ...(alwaysAllow ? { alwaysAllow } : {}) };
+          const foreground = decideApproval({ ...options, input: { command } });
+          expect(decideApproval({ ...options, input: { command, run_in_background: true } }), `${mode} ${command}`).toBe(foreground);
+          expect(createApprovalPolicy(mode, alwaysAllow).toolApproval({ toolCall: { toolName: "bash", input: { command, run_in_background: true } } })).toBe(foreground);
+        }
+      }
+    }
+    // And it does ask where the foreground would.
+    expect(decideApproval({ mode: "allow-edits", toolName: "bash", input: { command: "pnpm dev", run_in_background: true } })).toBe("user-approval");
+    expect(decideApproval({ mode: "allow-edits", toolName: "bash", input: { command: "git status", run_in_background: true } })).toBe("not-applicable");
+  });
+
+  it("never asks before listing or stopping background commands, in any mode", () => {
+    for (const mode of ["allow-reads", "allow-edits", "allow-all"] as const) {
+      expect(decideApproval({ mode, toolName: "background", input: { action: "list" } })).toBe("not-applicable");
+      expect(decideApproval({ mode, toolName: "background", input: { action: "stop", id: "bg-1" } })).toBe("not-applicable");
+    }
+  });
+
   it("treats an unknown tool as side-effecting", () => {
     expect(decideApproval({ mode: "allow-edits", toolName: "deployToProd", input: {} })).toBe("user-approval");
   });

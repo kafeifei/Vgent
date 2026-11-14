@@ -272,7 +272,7 @@ const stopLanded = (h: Harness) =>
 
 const startWaiting = (h: Harness, count = 1) => waitFor("the start is waiting", () => h.runs.stats().pendingStarts === count);
 
-const IDLE_MANAGER: RunManagerStats = { runs: 0, parked: 0, pendingStarts: 0 };
+const IDLE_MANAGER: RunManagerStats = { runs: 0, parked: 0, pendingStarts: 0, background: 0 };
 
 const isIdle = (stats: RunManagerStats): boolean => (Object.keys(IDLE_MANAGER) as Array<keyof RunManagerStats>).every((key) => stats[key] === IDLE_MANAGER[key]);
 

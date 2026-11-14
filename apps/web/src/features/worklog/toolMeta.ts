@@ -89,6 +89,11 @@ export function describeTool(part: ToolPart): ToolDisplay {
     }
     case "request_permissions":
       return { kind: "other", verb: "申请权限", target: field(input, "cwd") ?? "" };
+    // Vgent's own: what a turn left running with `bash`'s `run_in_background`.
+    case "background":
+      return field(input, "action") === "stop"
+        ? { kind: "other", verb: "停止后台命令", target: field(input, "id") ?? "" }
+        : { kind: "other", verb: "后台命令", target: "" };
     case "explore":
       return { kind: "agent", verb: "子代理·探索", target: oneLine(field(input, "prompt") ?? "", 100) };
     case "coder":
@@ -127,6 +132,7 @@ const TOOL_NAMES: Record<string, string> = {
   edit: "编辑",
   multiedit: "编辑",
   request_permissions: "额外权限",
+  background: "后台命令",
   explore: "探索子代理",
   coder: "编码子代理",
 };
@@ -139,6 +145,18 @@ export function exitCodeOf(output: unknown): number | undefined {
   if (typeof output !== "object" || output === null) return undefined;
   const value = (output as Record<string, unknown>).exitCode ?? (output as Record<string, unknown>).exit_code;
   return typeof value === "number" ? value : undefined;
+}
+
+/**
+ * A `bash` call that started its command in the background and returned at
+ * once: there is no exit code and no output to show, only where its log goes.
+ */
+export function backgroundStartOf(output: unknown): { id: string; log?: string } | undefined {
+  if (typeof output !== "object" || output === null) return undefined;
+  const record = output as Record<string, unknown>;
+  if (record.status !== "started" || typeof record.id !== "string") return undefined;
+  const log = field(record.outputFiles, "stdout");
+  return { id: record.id, ...(log != null ? { log } : {}) };
 }
 
 /** Failed, denied or interrupted work stays visible instead of disappearing into a group. */

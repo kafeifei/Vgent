@@ -40,20 +40,80 @@ function reportedInputTokens(message: UIMessage): number | undefined {
   return typeof inputTokens === "number" && inputTokens > 0 ? inputTokens : undefined;
 }
 
-/** Everything the model would have had to read, as characters. */
+/** What a tool part weighs, with the fields that was measured from. */
+interface Weighed {
+  state: unknown;
+  input: unknown;
+  output: unknown;
+  chars: number;
+}
+
+const weighed = new WeakMap<object, Weighed>();
+
+/** A call's input and output as the characters they serialise to — measured once for as long as they are the same values. */
+function toolChars(part: { state: string; input?: unknown; output?: unknown }): number {
+  const known = weighed.get(part);
+  if (known != null && known.state === part.state && known.input === part.input && known.output === part.output) return known.chars;
+  let chars = 0;
+  if (part.input != null) chars += JSON.stringify(part.input).length;
+  if (part.state === "output-available" && part.output != null) chars += JSON.stringify(part.output).length;
+  weighed.set(part, { state: part.state, input: part.input, output: part.output, chars });
+  return chars;
+}
+
+type Part = UIMessage["parts"][number];
+
+function partChars(part: Part | undefined): number {
+  if (part == null) return 0;
+  if (part.type === "text" || part.type === "reasoning") return part.text.length;
+  // `isToolUIPart` covers dynamic (MCP) tool parts as well as static ones.
+  return isToolUIPart(part) ? toolChars(part) : 0;
+}
+
+/** A message's characters, with the parts they were counted over. */
+const counted = new WeakMap<UIMessage, { parts: readonly Part[]; length: number; chars: number }>();
+
+/**
+ * The message counted last. While a turn streams that is the running one: a
+ * new object on every frame whose parts are, all but a few, the objects they
+ * were — so it is counted by what changed in it. Held weakly: a task that was
+ * closed must not be kept in memory by its last count.
+ */
+let running: { id: string; parts: WeakRef<readonly Part[]>; chars: number } | undefined;
+
+function messageChars(message: UIMessage): number {
+  const parts = message.parts;
+  const known = counted.get(message);
+  if (known != null && known.parts === parts && known.length === parts.length) return known.chars;
+  const before = running?.id === message.id ? running.parts.deref() : undefined;
+  let chars = 0;
+  if (running != null && before != null && before !== parts) {
+    chars = running.chars;
+    for (let index = Math.max(before.length, parts.length) - 1; index >= 0; index -= 1) {
+      if (before[index] !== parts[index]) chars += partChars(parts[index]) - partChars(before[index]);
+    }
+  } else {
+    for (const part of parts) chars += partChars(part);
+  }
+  running = { id: message.id, parts: new WeakRef(parts), chars };
+  counted.set(message, { parts, length: parts.length, chars });
+  return chars;
+}
+
+/**
+ * Everything the model would have had to read, as characters.
+ *
+ * The ring asks on every streamed frame, and the count used to serialise every
+ * call of the task each time. A message is now counted once for as long as it
+ * is the same object with the same parts, the running one by what changed in
+ * it since the frame before, and a call's input and output once for as long
+ * as they are the same values. The composer is handed messages and parts that
+ * are new objects when they change (`useStableMessages`); one edited in place
+ * would keep the count it had.
+ */
 function promptChars(messages: readonly UIMessage[]): number {
   let chars = 0;
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type === "text" || part.type === "reasoning") {
-        chars += part.text.length;
-        // `isToolUIPart` covers dynamic (MCP) tool parts as well as static ones.
-      } else if (isToolUIPart(part)) {
-        if (part.input != null) chars += JSON.stringify(part.input).length;
-        if (part.state === "output-available" && part.output != null) chars += JSON.stringify(part.output).length;
-      }
-    }
-  }
+  for (const message of messages) chars += messageChars(message);
   return chars;
 }
 

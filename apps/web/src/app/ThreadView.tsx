@@ -15,12 +15,13 @@ import { taskBranch, taskLocation } from "@/features/composer/location";
 import { TaskHeader } from "@/features/taskheader/TaskHeader";
 import { FileAccessProvider } from "@/features/files/fileAccess";
 import { WorkLog } from "@/features/worklog/WorkLog";
-import { pendingQueue, type QueueItem } from "@/features/worklog/queue";
+import { createPendingQueue, type QueueItem } from "@/features/worklog/queue";
 import type { TurnActions } from "@/features/worklog/Turn";
 import { describeTool } from "@/features/worklog/toolMeta";
 import type { ApiClient } from "@/lib/api";
 import { useDraft } from "@/lib/drafts";
 import { previewKindOf } from "@/lib/preview";
+import { useStableMessages } from "@/lib/stableMessages";
 import { CHAT_THROTTLE_MS, transportErrorText } from "@/lib/threadChats";
 import type { EngineDescriptor, ModelPick, PermissionMode, ThreadSummary } from "@/lib/types";
 import { isCompacting, isLiveThread, type WorkbenchActions } from "./useWorkbench";
@@ -143,11 +144,16 @@ function ThreadChatView({
   // `sendAutomaticallyWhen` lives in `ThreadChats` (see the note there), and so
   // does the resume — `resume: true` here fires on mount, racing the history
   // load, and a replay applied to an empty chat throws on its first chunk.
-  const { messages, status, error, addToolApprovalResponse, addToolOutput } = useChat({ chat, throttle: CHAT_THROTTLE_MS });
+  const { messages: streamed, status, error, addToolApprovalResponse, addToolOutput } = useChat({ chat, throttle: CHAT_THROTTLE_MS });
+  // Every frame of a streaming turn is a new list with the running message copied part by part.
+  // From here down a message or a part that did not change is the object it was, which is what
+  // the log, the queue and the ring below go by to leave alone what the frame did not touch.
+  const messages = useStableMessages(streamed);
 
   const live = isLiveThread(thread) || status === "streaming" || status === "submitted";
   const compacting = isCompacting(thread);
-  const queue = useMemo(() => pendingQueue(messages), [messages]);
+  const [pendingQueue] = useState(createPendingQueue);
+  const queue = useMemo(() => pendingQueue(messages), [pendingQueue, messages]);
 
   useEffect(() => onQueue(queue), [onQueue, queue]);
   useEffect(() => onMessages(messages), [onMessages, messages]);

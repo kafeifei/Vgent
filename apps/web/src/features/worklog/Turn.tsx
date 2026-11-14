@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getToolName } from "ai";
 import { Check, ChevronDown, Copy, FileText, Send, Split } from "lucide-react";
 import { UrlFigure } from "@/components/Figure";
@@ -11,8 +11,10 @@ import { QuestionCard } from "./QuestionCard";
 import { Spinner, ToolRow } from "./ToolRow";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { TurnOutputs } from "./TurnOutputs";
-import { processItemsOf, processSectionsOf, splitReply, stepCount, thoughtText, type ProcessItem, type RowBlock } from "./activity";
+import { createSectionFolder, processItemsOf, splitReply, stepCount, thoughtText, type ProcessItem, type ProcessSection, type RowBlock } from "./activity";
 import { exploreCounts, exploreLabel } from "./explore";
+import { createRunFolder, sameItems, type RunSpec } from "./runs";
+import { exploreOf } from "./toolFacts";
 import { isToolStreaming, type ToolPart } from "./toolMeta";
 import type { Block, Turn as TurnModel } from "./turns";
 import { formatTokens } from "@/features/composer/contextUsage";
@@ -51,7 +53,51 @@ function usePinned(enabled: boolean) {
   return { ref, pinned };
 }
 
-export function Turn({
+/**
+ * How many parts of a message one bucket of sections spans. A turn that has
+ * run for hours is thousands of sections under one parent, and React walks
+ * every child of a parent that renders; in buckets it walks the buckets, and
+ * only the one the frame landed in opens.
+ */
+const BUCKET_PARTS = 64;
+
+/**
+ * Which bucket a section is in, from its key — `<message>:<index of its first
+ * part>`, so `a1:130` is in `a1:2`. A key never changes while the section is
+ * the same section, so a section never moves to another bucket: moving would
+ * mount it again and lose what it has open. The 插话 still waiting in the
+ * queue are keyed by their own ids and sit together at the end.
+ */
+function bucketOf(key: string): string {
+  const colon = key.lastIndexOf(":");
+  const index = colon < 0 ? Number.NaN : Number(key.slice(colon + 1));
+  return Number.isInteger(index) && index >= 0 ? `${key.slice(0, colon)}:${Math.floor(index / BUCKET_PARTS)}` : "pending";
+}
+
+interface SectionBucket {
+  id: string;
+  sections: ProcessSection[];
+}
+
+const BUCKETS: RunSpec<ProcessSection, SectionBucket> = {
+  open: (section) => ({ id: bucketOf(section.key), sections: [section] }),
+  joins: (bucket, section) => bucket.id === bucketOf(section.key),
+  add(bucket, section) {
+    bucket.sections.push(section);
+  },
+  key: (bucket) => bucket.id,
+  same: (before, bucket) => sameItems(before.sections, bucket.sections),
+};
+
+const createBucketFolder = (): ((sections: readonly ProcessSection[]) => SectionBucket[]) => createRunFolder(BUCKETS);
+
+/**
+ * One turn. Memoised, and everything under it too: while a turn streams the
+ * log renders twenty times a second, and a finished turn — or a row of the
+ * running one that the frame did not touch — is handed the very props it had
+ * (see `createTurnBuilder`) and is left alone.
+ */
+export const Turn = memo(function Turn({
   turn,
   isLast,
   live,
@@ -77,15 +123,19 @@ export function Turn({
   preparing?: boolean;
 }) {
   const { ref, pinned } = usePinned(isLast);
+  const [foldSections] = useState(createSectionFolder);
+  const [foldBuckets] = useState(createBucketFolder);
   // The reply, its actions and the output cards wait until the turn has settled.
   const settled = !(isLast && live);
   // While it runs the whole turn is process; once it settles the trailing text is the reply.
   const { process, reply } = settled ? splitReply(turn.blocks) : { process: turn.blocks, reply: [] };
-  const sections = processSectionsOf(process);
+  // Both remember the last render: sections and buckets the frame did not reach are the objects they were.
+  const buckets = foldBuckets(foldSections(process));
   // A thought at the very end of a live turn is the one still going.
   const thinkingKey = !settled && turn.blocks.at(-1)?.kind === "reasoning" ? turn.blocks.at(-1)!.key : undefined;
   const compactRequest = isCompactionRequest(turn.user);
-  const compactEvent = turn.blocks.some((block) => block.kind === "compaction");
+  // Only a 压缩 request asks, and a running turn has thousands of blocks to look through.
+  const compactEvent = compactRequest && turn.blocks.some((block) => block.kind === "compaction");
   // How the turn ended when it did not simply finish. The last turn's error is
   // the log's own banner; every other ending is said here, under its turn.
   const ended = turn.user == null ? undefined : turnEndOf(turn.user);
@@ -161,26 +211,17 @@ export function Turn({
       )}
       {afterUser}
 
-      {sections.map((section) => {
-        if (section.kind !== "activity") return (
-          <div key={section.key} className="px-chat-inset">
-            <BlockView block={section.block} actions={actions} allowlist={allowlist} />
-          </div>
-        );
-        const items = processItemsOf(section.blocks);
-        const steps = stepCount(section.blocks);
-        return settled && steps > 0 ? (
-          <div key={section.key} className="px-chat-inset">
-            <Fold steps={steps}>
-              <ProcessList items={items} actions={actions} allowlist={allowlist} thinkingKey={thinkingKey} />
-            </Fold>
-          </div>
-        ) : (
-          <div key={section.key} className="flex flex-col gap-block-gap px-chat-inset">
-            <ProcessList items={items} actions={actions} allowlist={allowlist} thinkingKey={thinkingKey} />
-          </div>
-        );
-      })}
+      {buckets.map((bucket, index) => (
+        <SectionBucket
+          key={bucket.id}
+          sections={bucket.sections}
+          settled={settled}
+          actions={actions}
+          allowlist={allowlist}
+          // The thought still going is the turn's last block, so only the last section can hold it.
+          thinkingKey={index === buckets.length - 1 ? thinkingKey : undefined}
+        />
+      ))}
       {reply.map((block) => (
         <div key={block.key} className="px-chat-inset">
           <BlockView block={block as RowBlock} actions={actions} allowlist={allowlist} />
@@ -203,7 +244,53 @@ export function Turn({
     </section>
     </TurnDrawingProvider>
   );
+});
+
+interface SectionProps {
+  settled: boolean;
+  actions: TurnActions;
+  allowlist: readonly string[];
+  thinkingKey: string | undefined;
 }
+
+/** A run of sections, drawn straight into the turn: the bucket adds no element of its own. */
+const SectionBucket = memo(function SectionBucket({ sections, settled, actions, allowlist, thinkingKey }: SectionProps & { sections: readonly ProcessSection[] }) {
+  return (
+    <>
+      {sections.map((section, index) => (
+        <SectionView
+          key={section.key}
+          section={section}
+          settled={settled}
+          actions={actions}
+          allowlist={allowlist}
+          thinkingKey={index === sections.length - 1 ? thinkingKey : undefined}
+        />
+      ))}
+    </>
+  );
+});
+
+/** One section of the process: a reply, a 插话 or a card on its own, or a stretch of work — a list while it runs, a fold once it settled. */
+const SectionView = memo(function SectionView({ section, settled, actions, allowlist, thinkingKey }: SectionProps & { section: ProcessSection }) {
+  if (section.kind !== "activity") return (
+    <div className="px-chat-inset">
+      <BlockView block={section.block} actions={actions} allowlist={allowlist} />
+    </div>
+  );
+  const steps = stepCount(section.blocks);
+  return settled && steps > 0 ? (
+    <div className="px-chat-inset">
+      <Fold steps={steps}>
+        <ProcessList blocks={section.blocks} actions={actions} allowlist={allowlist} thinkingKey={thinkingKey} />
+      </Fold>
+    </div>
+  ) : (
+    <div className="flex flex-col gap-block-gap px-chat-inset">
+      <ProcessList blocks={section.blocks} actions={actions} allowlist={allowlist} thinkingKey={thinkingKey} />
+    </div>
+  );
+});
 
 /** The quiet row under a finished reply. 复制 takes the reply's text, not the process above it. */
 function ReplyActions({ turn, onFork }: { turn: TurnModel; onFork?: () => void }) {
@@ -246,18 +333,20 @@ function ReplyActions({ turn, onFork }: { turn: TurnModel; onFork?: () => void }
   );
 }
 
-/** The process, one row per item, in the order it happened. */
+/** The process of one stretch of work, one row per item, in the order it happened. */
 function ProcessList({
-  items,
+  blocks,
   actions,
   allowlist,
   thinkingKey,
-}: { items: ProcessItem[]; actions: TurnActions; allowlist: readonly string[]; thinkingKey: string | undefined }) {
+}: { blocks: readonly Block[]; actions: TurnActions; allowlist: readonly string[]; thinkingKey: string | undefined }) {
+  // The rows are made anew when the stretch changes; each one below compares what it holds, not the object holding it.
+  const items = useMemo(() => processItemsOf(blocks), [blocks]);
   return (
     <>
       {items.map((item) =>
         item.kind === "thought" ? (
-          <ThoughtRow key={item.key} parts={item.parts} thinking={item.parts.some((block) => block.key === thinkingKey)} />
+          <ThoughtRow key={item.key} parts={item.parts} thinking={thinkingKey != null && item.parts.some((block) => block.key === thinkingKey)} />
         ) : "tools" in item ? (
           <ToolGroup key={item.key} tools={item.tools} kind={item.kind} actions={actions} />
         ) : (
@@ -288,7 +377,7 @@ function Fold({ steps, children }: { steps: number; children: ReactNode }) {
 }
 
 /** 「思考」: the reasoning of one stretch, one row; 「思考中…」 while it is the live edge. */
-function ThoughtRow({ parts, thinking }: { parts: Extract<ProcessItem, { kind: "thought" }>["parts"]; thinking: boolean }) {
+const ThoughtRow = memo(function ThoughtRow({ parts, thinking }: { parts: Extract<ProcessItem, { kind: "thought" }>["parts"]; thinking: boolean }) {
   const [open, setOpen] = useState(false);
   const streaming = thinking || parts.at(-1)?.part.state === "streaming";
   const text = thoughtText(parts);
@@ -327,13 +416,13 @@ function ThoughtRow({ parts, thinking }: { parts: Extract<ProcessItem, { kind: "
       )}
     </div>
   );
-}
+}, (before, next) => before.thinking === next.thinking && sameItems(before.parts, next.parts));
 
 /** Consecutive tools of one category, with the original calls behind a summary. */
-function ToolGroup({ tools, kind, actions }: { tools: Extract<ProcessItem, { tools: unknown }>["tools"]; kind: "explore" | "commands"; actions: TurnActions }) {
+const ToolGroup = memo(function ToolGroup({ tools, kind, actions }: { tools: Extract<ProcessItem, { tools: unknown }>["tools"]; kind: "explore" | "commands"; actions: TurnActions }) {
   const [open, setOpen] = useState(false);
   const busy = tools.some((block) => isToolStreaming(block.part));
-  const label = kind === "commands" ? `执行 ${tools.length} 条命令` : exploreLabel(exploreCounts(tools));
+  const label = kind === "commands" ? `执行 ${tools.length} 条命令` : exploreLabel(exploreCounts(tools, exploreOf));
   return (
     <div>
       <button
@@ -360,9 +449,9 @@ function ToolGroup({ tools, kind, actions }: { tools: Extract<ProcessItem, { too
       )}
     </div>
   );
-}
+}, (before, next) => before.kind === next.kind && before.actions === next.actions && sameItems(before.tools, next.tools));
 
-function BlockView({
+const BlockView = memo(function BlockView({
   block,
   actions,
   allowlist,
@@ -418,7 +507,7 @@ function BlockView({
   }
 
   return <ToolRow part={part} onOpenFile={actions.openFile} onInspect={actions.inspect} />;
-}
+});
 
 /** A submitted steer looks like any other user message; only available actions reveal its state. */
 function SteerMessage({ block, actions }: { block: Extract<Block, { kind: "steer" }>; actions: TurnActions }) {

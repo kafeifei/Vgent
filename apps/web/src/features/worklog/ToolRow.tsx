@@ -1,11 +1,12 @@
 import type { UIMessage } from "ai";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Bot, ChevronDown } from "lucide-react";
 import { RichMarkdown } from "@/components/RichMarkdown";
 import { baseName } from "@/lib/format";
 import { planItemsOf } from "@/features/plan/plan";
 import { PlanList } from "@/features/plan/PlanList";
 import { cn } from "@/lib/utils";
+import { displayOf } from "./toolFacts";
 import {
   asChildToolPart,
   describeTool,
@@ -106,7 +107,7 @@ export function ChildTranscript({ parts, preliminary }: { parts: UIMessage["part
  * rest as a detail view — never a box inside the log. A plan is the one
  * exception: its list is the content, and it toggles in place.
  */
-export function ToolRow({
+export const ToolRow = memo(function ToolRow({
   part,
   onOpenFile,
   onInspect,
@@ -116,7 +117,7 @@ export function ToolRow({
   onInspect: (part: ToolPart) => void;
 }) {
   const [planOpen, setPlanOpen] = useState(true);
-  const display = describeTool(part);
+  const display = displayOf(part);
   const plan = display.kind === "plan" ? planItemsOf(part) : null;
   const streaming = isToolStreaming(part);
   const exitCode = part.state === "output-available" ? exitCodeOf(part.output) : undefined;
@@ -170,4 +171,4 @@ export function ToolRow({
       {planOpen && plan != null && <PlanList items={plan} className="mb-2xs" />}
     </div>
   );
-}
+});

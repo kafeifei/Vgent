@@ -7,8 +7,8 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import type { ThreadSummary } from "@/lib/types";
 import { RestoredBar } from "./RestoredBar";
 import { Turn, type TurnActions } from "./Turn";
-import { writtenDrawings } from "./outputs";
-import { buildTurns } from "./turns";
+import { createDrawingsLedger } from "./outputs";
+import { createTurnBuilder } from "./turns";
 import { WorktreeSetup, worktreePhases } from "./WorktreeSetup";
 
 const NO_DRAWINGS: ReadonlyMap<string, string> = new Map();
@@ -53,12 +53,13 @@ export function WorkLog({
   /** What the error box offers to do about it — signing in, when an account is what is missing. */
   errorAction?: ReactNode;
 }) {
-  const turns = useMemo(() => buildTurns(messages, thread.queue, live), [messages, thread.queue, live]);
+  // Both keep what a frame did not change as the objects they were: a streaming
+  // turn hands every finished turn the props it already had, and `Turn` is memoised.
+  const [buildTurns] = useState(createTurnBuilder);
+  const [drawingsOf] = useState(createDrawingsLedger);
+  const turns = useMemo(() => buildTurns(messages, thread.queue, live), [buildTurns, messages, thread.queue, live]);
   // What each turn left in the SVGs the task writes, carried forward turn to turn (see `writtenDrawings`).
-  const drawings = useMemo(() => {
-    let held: ReadonlyMap<string, string> = new Map();
-    return turns.map((turn) => (held = writtenDrawings(turn.blocks, held)));
-  }, [turns]);
+  const drawings = useMemo(() => drawingsOf(turns), [drawingsOf, turns]);
   /**
    * 恢复后停在哪里: the first turn whose files are no longer on disk. It and
    * everything under it is dimmed, with the bar drawn in at that exact point —
@@ -69,7 +70,8 @@ export function WorkLog({
   const preparing = thread.workspaceState === "creating" || thread.workspace?.setup?.status === "running";
   // 创建 worktree / 运行 setup 脚本 sit under the first message, the turn they
   // held back; with no message on screen yet they stand on their own.
-  const setup = worktreePhases(thread).length > 0 ? <WorktreeSetup thread={thread} client={client} /> : null;
+  // One element for as long as the task record is the same one: it is a prop of the first turn.
+  const setup = useMemo(() => (worktreePhases(thread).length > 0 ? <WorktreeSetup thread={thread} client={client} /> : null), [thread, client]);
   const setupAfterFirst = turns[0]?.user != null;
 
   const remembered = places.get(thread.id);
@@ -134,9 +136,10 @@ export function WorkLog({
               <Turn
                 turn={turn}
                 {...(index === 0 && setupAfterFirst && setup != null ? { afterUser: setup } : {})}
-                preparing={preparing}
+                // Only the last turn reads these two, so the others are told the same thing every time.
+                preparing={preparing && index === turns.length - 1}
                 isLast={index === turns.length - 1}
-                live={live}
+                live={live && index === turns.length - 1}
                 dimmed={restoredIndex >= 0 && index >= restoredIndex}
                 actions={actions}
                 allowlist={allowlist}

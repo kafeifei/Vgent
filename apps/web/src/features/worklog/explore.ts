@@ -1,5 +1,5 @@
 import { getToolName } from "ai";
-import { describeTool, field, type ToolPart } from "./toolMeta";
+import { describeTool, field, type ToolDisplay, type ToolPart } from "./toolMeta";
 import type { Block } from "./turns";
 
 type ToolBlock = Extract<Block, { kind: "tool" }>;
@@ -169,9 +169,11 @@ function classifyShell(command: string, depth: number): ExploreKind | undefined 
   return undefined;
 }
 
-/** The exploration kind of a tool call, across our tools, Claude Code's and Codex's. */
-export function exploreKindOf(part: ToolPart): ExploreKind | undefined {
-  const display = describeTool(part);
+/**
+ * The exploration kind of a tool call, across our tools, Claude Code's and
+ * Codex's. `display` is the call's `describeTool`, for a caller that has it.
+ */
+export function exploreKindOf(part: ToolPart, display: ToolDisplay = describeTool(part)): ExploreKind | undefined {
   if (display.kind === "read") return "read";
   if (display.kind === "search") return "search";
   if (display.kind === "bash") {
@@ -199,10 +201,10 @@ export function exploreKindOf(part: ToolPart): ExploreKind | undefined {
 
 export type ExploreCounts = Record<ExploreKind, number>;
 
-export function exploreCounts(tools: readonly ToolBlock[]): ExploreCounts {
+export function exploreCounts(tools: readonly ToolBlock[], kindOf: (part: ToolPart) => ExploreKind | undefined = exploreKindOf): ExploreCounts {
   const counts: ExploreCounts = { read: 0, search: 0, list: 0 };
   for (const tool of tools) {
-    const kind = exploreKindOf(tool.part);
+    const kind = kindOf(tool.part);
     if (kind != null) counts[kind] += 1;
   }
   return counts;

@@ -1,6 +1,6 @@
 import { localPathOf, previewKindOf } from "@/lib/preview";
-import { describeTool } from "./toolMeta";
-import type { Block } from "./turns";
+import { displayOf } from "./toolFacts";
+import type { Block, Turn } from "./turns";
 
 /** More cards than this under one reply is a directory listing, not a result. */
 const MAX_OUTPUTS = 12;
@@ -47,7 +47,7 @@ const fileName = (path: string): string => path.slice(path.lastIndexOf("/") + 1)
 /** Everything a tool call says about files: the path it was given, and a shell command's text. */
 function touchedBy(part: Extract<Block, { kind: "tool" }>["part"]): string[] {
   const input = (typeof part.input === "object" && part.input !== null ? part.input : {}) as Record<string, unknown>;
-  return [describeTool(part).file, input.path, input.file_path, input.filePath, input.command].filter((value): value is string => typeof value === "string");
+  return [displayOf(part).file, input.path, input.file_path, input.filePath, input.command].filter((value): value is string => typeof value === "string");
 }
 
 /**
@@ -74,7 +74,7 @@ export function outputCandidates(blocks: readonly Block[]): string[] {
       linked.push(...named.linked);
       mentioned.push(...named.mentioned);
     } else if (block.kind === "tool" && block.part.state === "output-available") {
-      const file = describeTool(block.part).file;
+      const file = displayOf(block.part).file;
       if (file != null) written.push(file);
       touched.push(...touchedBy(block.part));
     }
@@ -110,27 +110,103 @@ function applyEdit(text: string, edit: Record<string, unknown>): string | undefi
  */
 export function writtenDrawings(blocks: readonly Block[], before?: ReadonlyMap<string, string>): Map<string, string> {
   const drawings = new Map<string, string>(before);
-  for (const block of blocks) {
-    if (block.kind !== "tool" || block.part.state !== "output-available") continue;
-    const display = describeTool(block.part);
-    const file = display.file;
-    if (file == null || previewKindOf(file) !== "svg") continue;
-    const input = (typeof block.part.input === "object" && block.part.input !== null ? block.part.input : {}) as Record<string, unknown>;
-    if (display.kind === "write") {
-      const content = field(input, "content");
-      if (content != null) drawings.set(file, content);
-      else drawings.delete(file);
-    } else if (display.kind === "edit") {
-      const before = drawings.get(file);
-      if (before == null) continue;
-      const edits = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [input];
-      let after: string | undefined = before;
-      for (const edit of edits) after = after == null ? undefined : applyEdit(after, edit);
-      if (after == null) drawings.delete(file);
-      else drawings.set(file, after);
+  for (const block of blocks) if (drawsOn(block)) draw(drawings, block);
+  return drawings;
+}
+
+type ToolBlock = Extract<Block, { kind: "tool" }>;
+
+/** A finished call on an SVG file: the only kind of block that can change what `writtenDrawings` holds. */
+function drawsOn(block: Block): block is ToolBlock {
+  if (block.kind !== "tool" || block.part.state !== "output-available") return false;
+  const file = displayOf(block.part).file;
+  return file != null && previewKindOf(file) === "svg";
+}
+
+/** One such call, applied to the drawings so far. */
+function draw(drawings: Map<string, string>, block: ToolBlock): void {
+  const display = displayOf(block.part);
+  const file = display.file as string;
+  const input = (typeof block.part.input === "object" && block.part.input !== null ? block.part.input : {}) as Record<string, unknown>;
+  if (display.kind === "write") {
+    const content = field(input, "content");
+    if (content != null) drawings.set(file, content);
+    else drawings.delete(file);
+  } else if (display.kind === "edit") {
+    const before = drawings.get(file);
+    if (before == null) return;
+    const edits = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [input];
+    let after: string | undefined = before;
+    for (const edit of edits) after = after == null ? undefined : applyEdit(after, edit);
+    if (after == null) drawings.delete(file);
+    else drawings.set(file, after);
+  }
+}
+
+const NO_DRAWINGS: ReadonlyMap<string, string> = new Map();
+
+/** What one turn left, and what that was worked out from. */
+interface TurnDrawings {
+  blocks: readonly Block[];
+  before: ReadonlyMap<string, string>;
+  /** Where the last call on an SVG sits in `blocks`; -1 when the turn drew nothing. */
+  lastDrawn: number;
+  drawings: ReadonlyMap<string, string>;
+}
+
+/**
+ * `writtenDrawings` for every turn of a task, carried forward from turn to
+ * turn, and kept between calls: a turn whose blocks did not change, coming
+ * after drawings that did not change, left what it left before — the same map.
+ * A turn that is only growing (a streaming one) is read from where it grew,
+ * and still holds the same map unless what it grew by was a call on an SVG.
+ */
+export function createDrawingsLedger(): (turns: readonly Turn[]) => ReadonlyMap<string, string>[] {
+  let held = new Map<string, TurnDrawings>();
+  let last: ReadonlyMap<string, string>[] = [];
+  return (turns) => {
+    const next = new Map<string, TurnDrawings>();
+    let before = NO_DRAWINGS;
+    const all = turns.map((turn) => {
+      const entry = drawingsOf(turn.blocks, before, held.get(turn.key));
+      next.set(turn.key, entry);
+      return (before = entry.drawings);
+    });
+    held = next;
+    if (all.length !== last.length || all.some((drawings, index) => drawings !== last[index])) last = all;
+    return last;
+  };
+}
+
+function drawingsOf(blocks: readonly Block[], before: ReadonlyMap<string, string>, known: TurnDrawings | undefined): TurnDrawings {
+  if (known != null && known.before === before) {
+    if (known.blocks === blocks) return known;
+    // The turn up to its last drawing is as it was: what it had left by then still stands, and only the rest is read.
+    let same = 0;
+    const limit = Math.min(blocks.length, known.blocks.length);
+    while (same < limit && blocks[same] === known.blocks[same]) same += 1;
+    if (same > known.lastDrawn) {
+      let drawings: Map<string, string> | undefined;
+      let lastDrawn = known.lastDrawn;
+      for (let index = same; index < blocks.length; index += 1) {
+        const block = blocks[index]!;
+        if (!drawsOn(block)) continue;
+        drawings ??= new Map(known.drawings);
+        draw(drawings, block);
+        lastDrawn = index;
+      }
+      return { blocks, before, lastDrawn, drawings: drawings ?? known.drawings };
     }
   }
-  return drawings;
+  const drawings = new Map(before);
+  let lastDrawn = -1;
+  blocks.forEach((block, index) => {
+    if (!drawsOn(block)) return;
+    draw(drawings, block);
+    lastDrawn = index;
+  });
+  // A turn that drew nothing left what it found.
+  return { blocks, before, lastDrawn, drawings: lastDrawn < 0 ? before : drawings };
 }
 
 /** The drawing held for a file the server resolved: calls spell a path absolutely or relative to the task, the server the latter. */

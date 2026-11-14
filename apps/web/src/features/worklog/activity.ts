@@ -1,6 +1,7 @@
 import { getToolName } from "ai";
-import { exploreKindOf } from "./explore";
-import { describeTool, hasToolFailure } from "./toolMeta";
+import { createRunFolder, sameItems, type RunSpec } from "./runs";
+import { displayOf, exploreOf } from "./toolFacts";
+import { hasToolFailure } from "./toolMeta";
 import { isOpenApproval, isOpenQuestion, type Block } from "./turns";
 
 type ToolBlock = Extract<Block, { kind: "tool" }>;
@@ -20,29 +21,42 @@ export type ProcessItem =
   | { kind: "explore" | "commands"; key: string; tools: ToolBlock[] }
   | { kind: "block"; key: string; block: RowBlock };
 
-type ProcessSection =
+export type ProcessSection =
   | { kind: "text"; key: string; block: Extract<Block, { kind: "text" }> }
   | { kind: "steer"; key: string; block: Extract<Block, { kind: "steer" }> }
   | { kind: "attention"; key: string; block: ToolBlock }
   | { kind: "activity"; key: string; blocks: Block[] };
 
+/** A call that stands on its own outside the folds: it failed, or it is waiting on the human. */
+const needsAttention = (block: Block): block is ToolBlock =>
+  block.kind === "tool" && (hasToolFailure(block.part) || isOpenApproval(block.part) || isOpenQuestion(block.part));
+
+const SECTIONS: RunSpec<Block, ProcessSection> = {
+  open(block) {
+    if (block.kind === "text") return { kind: "text", key: block.key, block };
+    if (block.kind === "steer") return { kind: "steer", key: block.key, block };
+    if (needsAttention(block)) return { kind: "attention", key: block.key, block };
+    return { kind: "activity", key: block.key, blocks: [block] };
+  },
+  joins: (section, block) => section.kind === "activity" && block.kind !== "text" && block.kind !== "steer" && !needsAttention(block),
+  add(section, block) {
+    if (section.kind === "activity") section.blocks.push(block);
+  },
+  key: (section) => section.key,
+  same: (before, section) =>
+    before.kind === "activity" ? section.kind === "activity" && sameItems(before.blocks, section.blocks)
+      : section.kind === before.kind && section.block === before.block,
+};
+
+/**
+ * `processSectionsOf` for one turn across its renders: a section the frame
+ * did not reach is the object it was (see `createRunFolder`).
+ */
+export const createSectionFolder = (): ((blocks: readonly Block[]) => ProcessSection[]) => createRunFolder(SECTIONS);
+
 /** Assistant text, user interjections and work needing attention stay outside completed folds. */
 export function processSectionsOf(blocks: readonly Block[]): ProcessSection[] {
-  const sections: ProcessSection[] = [];
-  for (const block of blocks) {
-    if (block.kind === "text") {
-      sections.push({ kind: "text", key: block.key, block });
-    } else if (block.kind === "steer") {
-      sections.push({ kind: "steer", key: block.key, block });
-    } else if (block.kind === "tool" && (hasToolFailure(block.part) || isOpenApproval(block.part) || isOpenQuestion(block.part))) {
-      sections.push({ kind: "attention", key: block.key, block });
-    } else {
-      const previous = sections.at(-1);
-      if (previous?.kind === "activity") previous.blocks.push(block);
-      else sections.push({ kind: "activity", key: block.key, blocks: [block] });
-    }
-  }
-  return sections;
+  return createSectionFolder()(blocks);
 }
 
 /** A call that is waiting on the human, or that is drawn as a card: never a plain row. */
@@ -66,8 +80,8 @@ export function processItemsOf(blocks: readonly Block[]): ProcessItem[] {
     };
     for (const block of tools) {
       const next = hasToolFailure(block.part) ? undefined
-        : exploreKindOf(block.part) != null ? "explore"
-        : describeTool(block.part).kind === "bash" ? "commands" : undefined;
+        : exploreOf(block.part) != null ? "explore"
+        : displayOf(block.part).kind === "bash" ? "commands" : undefined;
       if (next !== category) flushGroup();
       category = next;
       if (next != null) pending.push(block);

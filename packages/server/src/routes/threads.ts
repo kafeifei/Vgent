@@ -2,25 +2,20 @@
  * 任务: listing, creating, forking, reading and editing a task; and, registered
  * further down the list as they always were, compacting and deleting one.
  */
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { UIMessage } from "ai";
 import type { Hono } from "hono";
-import { deleteCheckpoints } from "../checkpoints.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../errors.js";
 import { planFork } from "../fork.js";
-import { isNoProject, scratchDirOf } from "../no-project.js";
-import type { ThreadPatch } from "../store/threads.js";
+import { isNoProject } from "../no-project.js";
 import type { ThreadMessageMetadata, ThreadRecord } from "../types.js";
-import { createWorktree, removeWorktree } from "../workspace.js";
-import { createdSince } from "../workspace-lifecycle.js";
-import { readContextWindow, readPreserveChanges, readReasoningEffort, readServiceTier, readThreadMode } from "./body.js";
+import { readContextWindow, readReasoningEffort, readServiceTier, readThreadMode } from "./body.js";
+import { archivePatch } from "../thread-archive.js";
 import type { RouteDeps } from "./deps.js";
 
 /** List, create, fork, read, edit. */
-export function registerThreadRoutes(app: Hono, deps: Pick<RouteDeps, "threads" | "projects" | "settings" | "runs" | "recovered" | "dataDir" | "log" | "pendingWorkspaces" | "asEngine" | "assertModeSupported" | "assertNotLive" | "assertSettled" | "claimTransition" | "finishTransition" | "setupWorkspace" | "listedThreads">): void {
-  const { threads, projects, settings, runs, recovered, dataDir, log, pendingWorkspaces, asEngine, assertModeSupported, assertNotLive, assertSettled, claimTransition, finishTransition, setupWorkspace, listedThreads } = deps;
+export function registerThreadRoutes(app: Hono, deps: Pick<RouteDeps, "threads" | "projects" | "settings" | "runs" | "recovered" | "asEngine" | "assertModeSupported" | "assertNotLive" | "assertSettled" | "claimTransition" | "finishTransition" | "createDeferredWorkspace" | "createWorkspaceNow" | "listedThreads">): void {
+  const { threads, projects, settings, runs, recovered, asEngine, assertModeSupported, assertNotLive, assertSettled, claimTransition, finishTransition, createDeferredWorkspace, createWorkspaceNow, listedThreads } = deps;
 
   app.get("/api/threads", async (c) => {
     const projectId = c.req.query("projectId");
@@ -82,33 +77,11 @@ export function registerThreadRoutes(app: Hono, deps: Pick<RouteDeps, "threads" 
     if (body?.workspace !== "worktree" || project == null) return c.json(record);
     // Register the nonthrowing task before responding: sends and deletes both wait on it.
     if (body?.deferWorkspace === true) {
-      const pending = (async () => {
-        try {
-          const workspace = { ...(await createWorktree({ dataDir, project, threadId: record.id })), created: createdSince(record.createdAt) };
-          await threads.update(record.id, { workspace, workspaceState: undefined });
-          setupWorkspace(record.id, workspace, project);
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          await threads.update(record.id, { workspaceState: "failed", error: reason }).catch((failure: unknown) =>
-            log.warn(`记录线程 ${record.id} 工作目录创建失败状态失败`, failure),
-          );
-          log.warn(`线程 ${record.id} 创建工作目录失败`, error);
-        }
-      })();
-      pendingWorkspaces.set(record.id, pending);
-      void pending.finally(() => pendingWorkspaces.delete(record.id));
+      createDeferredWorkspace(record, project);
       return c.json(record);
     }
     // Legacy callers still wait for creation and lose the thread if it fails.
-    try {
-      const workspace = { ...(await createWorktree({ dataDir, project, threadId: record.id })), created: createdSince(record.createdAt) };
-      const withWorkspace = await threads.update(record.id, { workspace });
-      setupWorkspace(record.id, workspace, project);
-      return c.json(withWorkspace);
-    } catch (error) {
-      await threads.remove(record.id).catch((failure) => log.warn(`回滚线程 ${record.id} 失败`, failure));
-      throw error;
-    }
+    return c.json(await createWorkspaceNow(record, project));
   });
 
   // 分叉: a new task holding this one's conversation up to the end of one of its
@@ -177,37 +150,7 @@ export function registerThreadRoutes(app: Hono, deps: Pick<RouteDeps, "threads" 
       // Either half of「模式 + 引擎」may be the one that breaks the pair.
       assertModeSupported(mode ?? current.mode ?? "agent", engine ?? current.engine);
 
-      // 归档 is a lifecycle move, not a field edit: it reclaims the task's
-      // worktree on the way in and restores it on the way out. The task moves
-      // first — this update is what the sidebar sees — and carries a
-      // `transition` while its worktree catches up; the response waits for that.
-      const lifecycle: ThreadPatch = {};
-      if ("archived" in (body ?? {})) {
-        if (typeof body?.archived !== "boolean") throw new BadRequestError("archived 只能是布尔值", "invalid_archived");
-        // A pending worktree cannot be archived before it has a record to reclaim.
-        if (body.archived && current.workspaceState === "creating") {
-          throw new ConflictError("工作目录正在创建，稍后再归档", "workspace_not_ready");
-        }
-        // Archiving reclaims the worktree, so it needs the same guard 收口 does.
-        assertNotLive(current);
-        assertSettled(current);
-        const workspace = current.workspace;
-        if (body.archived) {
-          if (current.archivedAt == null) {
-            lifecycle.archivedAt = new Date().toISOString();
-            if (workspace != null && workspace.reclaimed !== true) {
-              lifecycle.transition = "archiving";
-              if (readPreserveChanges(body.preserveChanges)) lifecycle.archivePreserveChanges = true;
-            } else {
-              // Nothing to reclaim, so the move is complete now — see `finishTransition`.
-              lifecycle.applyUndo = undefined;
-            }
-          }
-        } else {
-          lifecycle.archivedAt = undefined;
-          if (workspace?.reclaimed === true && workspace.snapshotPath != null) lifecycle.transition = "unarchiving";
-        }
-      }
+      const lifecycle = archivePatch(current, body, { assertNotLive, assertSettled });
       const direction = lifecycle.transition;
       const release = direction != null ? claimTransition(id, direction) : undefined;
       try {
@@ -291,43 +234,11 @@ export function registerCompactRoute(app: Hono, deps: Pick<RouteDeps, "threads" 
 }
 
 /** 删除任务, and everything that was only the task's. */
-export function registerDeleteThreadRoute(app: Hono, deps: Pick<RouteDeps, "threads" | "projects" | "plans" | "drafts" | "runs" | "dataDir" | "log" | "pendingWorkspaces" | "waitForTransition" | "projectOf">): void {
-  const { threads, projects, plans, drafts, runs, dataDir, log, pendingWorkspaces, waitForTransition, projectOf } = deps;
+export function registerDeleteThreadRoute(app: Hono, deps: Pick<RouteDeps, "deleteThread">): void {
+  const { deleteThread } = deps;
 
   app.delete("/api/threads/:id", async (c) => {
-    const id = c.req.param("id");
-    await runs.waitForIdleOperation(id);
-    await runs.stop(id);
-    // A pending worktree or archive move must finish before removal can inspect its directory.
-    await pendingWorkspaces.get(id);
-    await waitForTransition(id);
-    return runs.withIdleThread(id, "删除任务", async () => {
-      const thread = await threads.get(id);
-      // A failed ownership check aborts the delete: a thread record is the only
-      // thing that still points at a worktree, so it outlives a directory we
-      // refused to touch.
-      if (thread?.workspace != null) await removeWorktree({ dataDir, project: await projectOf(thread), thread });
-      await plans.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的计划文档失败`, error));
-      // 附件 written out for a harness engine live under the data dir, keyed by thread.
-      await rm(join(dataDir, "attachments", id), { recursive: true, force: true }).catch((error: unknown) =>
-        log.warn(`删除线程 ${id} 的附件失败`, error),
-      );
-      // The full output of long shell commands, kept by the built-in bash tool so the
-      // model can read what the truncated result left out.
-      await rm(join(dataDir, "outputs", id), { recursive: true, force: true }).catch((error: unknown) =>
-        log.warn(`删除线程 ${id} 的命令输出失败`, error),
-      );
-      await drafts.remove(id).catch((error: unknown) => log.warn(`删除线程 ${id} 的草稿失败`, error));
-      // Checkpoint refs live in the project's own ref store, which every worktree
-      // shares — removing the directory above does not take them with it.
-      const project = thread == null || isNoProject(thread.projectId) ? undefined : await projects.get(thread.projectId);
-      if (project != null) await deleteCheckpoints({ repoPath: project.repoPath, threadId: id, log });
-      // 无项目: the task's directory was only ever its own.
-      if (thread != null && isNoProject(thread.projectId)) {
-        await rm(scratchDirOf(dataDir, id), { recursive: true, force: true }).catch((error: unknown) => log.warn(`删除线程 ${id} 的临时目录失败`, error));
-      }
-      await threads.remove(id);
-      return c.body(null, 204);
-    });
+    await deleteThread(c.req.param("id"));
+    return c.body(null, 204);
   });
 }

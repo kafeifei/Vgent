@@ -2,12 +2,10 @@
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { REMOTE_REQUEST_HEADER } from "../remote/policy.js";
+import type { StateClient } from "../state-broadcast.js";
 import type { RouteDeps } from "./deps.js";
 
 const KEEPALIVE_MS = 15_000;
-
-/** One open state stream. */
-export type StateClient = { send(payload: string): void; remote: boolean };
 
 export function registerStateRoute(app: Hono, deps: Pick<RouteDeps, "recovered" | "clients" | "buildState">): void {
   const { recovered, clients, buildState } = deps;

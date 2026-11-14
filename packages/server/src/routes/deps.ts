@@ -16,6 +16,7 @@ import type { ModelCatalog } from "../models.js";
 import type { QueueStore } from "../queue.js";
 import type { HostStores } from "../remote/policy.js";
 import type { RunManager } from "../runs.js";
+import type { StateClient } from "../state-broadcast.js";
 import type { CatalogStore } from "../store/catalog.js";
 import type { DraftStore } from "../store/drafts.js";
 import type { PlanStore } from "../store/plans.js";
@@ -24,9 +25,8 @@ import type { ProviderStore } from "../store/providers.js";
 import type { SettingsStore } from "../store/settings.js";
 import type { ThreadStore } from "../store/threads.js";
 import type { SubscriptionService } from "../subscriptions.js";
-import type { EngineId, Logger, Project, ThreadMode, ThreadRecord, ThreadSummary, ThreadWorkspace } from "../types.js";
+import type { EngineId, Logger, Project, ThreadMode, ThreadRecord, ThreadSummary } from "../types.js";
 import type { createWorkspaceLifecycle } from "../workspace-lifecycle.js";
-import type { StateClient } from "./state.js";
 
 type WorkspaceLifecycle = ReturnType<typeof createWorkspaceLifecycle>;
 
@@ -60,8 +60,6 @@ export interface RouteDeps
   runtimeReady: Promise<void>;
   /** Boot recovery; a route that creates or starts something waits for it. */
   recovered: Promise<void>;
-  /** Deferred worktrees still being created, per thread. */
-  pendingWorkspaces: Map<string, Promise<void>>;
 
   // Engines.
   asEngine(value: unknown): EngineId | undefined;
@@ -79,9 +77,12 @@ export interface RouteDeps
   assertNotLive(thread: ThreadRecord): void;
   assertNotArchived(thread: ThreadRecord): void;
   restat(threadId: string): Promise<void>;
-  setupWorkspace(id: string, workspace: ThreadWorkspace, project: Project): void;
+  /** A new task's worktree, made behind the response or before it (`workspace-creation.ts`). */
+  createDeferredWorkspace(record: ThreadRecord, project: Project): void;
+  createWorkspaceNow(record: ThreadRecord, project: Project): Promise<ThreadRecord>;
   listedThreads(): Promise<ThreadSummary[]>;
   compactInBackground(id: string, startedAt: string, release: () => void): Promise<void>;
+  deleteThread(id: string): Promise<void>;
 
   // The state stream.
   clients: Set<StateClient>;

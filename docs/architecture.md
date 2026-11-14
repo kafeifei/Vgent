@@ -66,7 +66,7 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 
 | 能力 | 实现与归属 |
 | --- | --- |
-| 主循环 | `ToolLoopAgent`，步数上限、最后一步收尾、取消信号保持现有机制 |
+| 主循环 | `ToolLoopAgent`，取消信号保持现有机制。默认不设步数上限（2026-11-14）；只有调用方传 `maxSteps` 时才有上限和最后一步收尾 |
 | 内建工具 | `@vgent/tools` 的 `createCodingTools()`；同一份有效路径配置用于执行校验和工具描述。文件工具支持工作目录及额外配置的根目录，Shell 默认运行在宿主机，cwd 检查不构成系统沙箱。`write` / `edit` 在任何模式下都拒绝 `.git`（目录或 linked worktree 的 `.git` 文件）里的路径（`index.ts` 的 `refuseGitMetadata` + `paths.ts` 的 `isInsideGitMetadata`，按真实路径、在 `mkdir` 之前），名字经 `foldFileName` 折叠后比较（去掉零宽字符、NFKC、大小写按 Unicode 来回折，`.GIT`、全角、夹零宽字符的写法都算）；`grep` / `glob` 的模式不许绝对路径或 `..`，`walkEntries` 再丢掉落到根外的结果，内置 grep 只打开真实路径在搜索根里的文件，调 rg 时路径前加 `--`；`local-runner.ts` 每个输出流最多落盘 64 MiB，超了终止进程组并在 stderr 末尾注明 |
 | 权限 | `permissions.ts` 的 `createApprovalPolicy()` 同时提供审批函数与说明，使用相同的模式、允许列表和调用分类。主代理触发审批；子代理拒绝需要审批的调用并报告给父代理。`allow-edits` 下 `write` / `edit` 写 `.vgent/worktrees.json` 或 `.cursor/worktrees.json` 要审批（setup 脚本以后无人看管地跑），工具在「一直允许」里或全自动时不问；路径先按字面消掉 `.` / `..` 再对最后两段做 `foldFileName`。已知限制：只看写入路径本身，经符号链接写到 setup 配置抓不到。这两道守卫（含上一行的 `.git`）只管自研工具，Claude Code、Codex、OpenCode 的原生写入工具不经过它们。Claude Code 的 Computer Use 宿主工具也用这份策略：bridge 对宿主工具一律放行、`permissionMode` 只管内建工具，所以 `server/engines/claude-code.ts` 的 `hostToolApproval` 按 `decideApproval` 给每个 cua 工具定 `toolApproval`（看的免审，动的要问，全自动和「一直允许」不问） |
 | 指令 | `buildInstructions()` 只组合通用行为、工作区事实、选中的工具、审批说明、项目规则与 Skills。工具用法放在工具定义中，删除工具即不再向模型发送它的能力说明。仓库里（含子目录）的 `AGENTS.md` 是指向仓库外的符号链接时不读（`agent-instructions.ts` 的 `staysWithin`），`~/.agents/AGENTS.md` 不受此限 |

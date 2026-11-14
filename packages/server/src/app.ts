@@ -88,8 +88,8 @@ import type {
   UiTheme,
 } from "./types.js";
 import { silentLogger } from "./types.js";
-import { countUncommitted, createWorktree, removeWorktree } from "./workspace.js";
-import { createWorkspaceLifecycle, createdSince } from "./workspace-lifecycle.js";
+import { countUncommitted, createWorktree, exists, removeWorktree } from "./workspace.js";
+import { createWorkspaceLifecycle, createdSince, reclaimMissingWorktree } from "./workspace-lifecycle.js";
 import { DEFAULT_WORKTREE_MAX_COUNT, enforceWorktreeLimit } from "./worktree-limit.js";
 import { failInterruptedSetups, readSetupLog, startSetup } from "./worktree-setup.js";
 
@@ -507,6 +507,25 @@ export function createApp(options: CreateAppOptions): VgentApp {
     .then(() => failInterruptedSetups(threads, log))
     .catch((error) => log.warn("恢复中断线程失败", error));
   /**
+   * Worktrees deleted while Vgent was not looking — by hand, by another tool's
+   * cleanup. Found at boot so the task says 已回收 when it is opened, rather
+   * than at the message it can no longer run.
+   */
+  const reclaimMissingWorktrees = async (): Promise<void> => {
+    for (const summary of await threads.list()) {
+      const workspace = summary.workspace;
+      if (workspace == null || workspace.reclaimed === true || summary.transition != null || summary.workspaceState != null) continue;
+      if (await exists(workspace.path)) continue;
+      await runs.withIdleThread(summary.id, "回收工作目录", async () => {
+        const thread = await threads.get(summary.id);
+        const project = thread == null ? undefined : await projects.get(thread.projectId);
+        if (thread == null || project == null || thread.transition != null || thread.workspaceState != null) return;
+        if ((await reclaimMissingWorktree({ dataDir, threads, project, thread })) != null) log.info(`worktree 已不在磁盘上，记为已回收: ${thread.title}`);
+      }).catch((error: unknown) => log.warn(`线程 ${summary.id} 的工作目录不在了，也没能记为已回收`, error));
+    }
+  };
+
+  /**
    * Tasks whose last turn ended before 收口 existed carry no `changeStats`, so
    * one with real un-integrated work sits in 已完成 instead of 待验收. Counted
    * once, after the trim — a task whose directory that just reclaimed has
@@ -546,6 +565,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
       }
     })
     .then(() => resumeTransitions())
+    .then(reclaimMissingWorktrees)
     .then(() => trimWorktrees())
     .then(backfillChangeStats)
     .then(dispatchQueuesAtBoot)

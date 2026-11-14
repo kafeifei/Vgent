@@ -220,6 +220,48 @@ describe.skipIf(!hasGit)("workspace", () => {
     expect(again.snapshotPath).toBe(first.snapshotPath);
   });
 
+  it("reclaims a worktree deleted outside Vgent from what its branch still holds", async () => {
+    const dataDir = await tempDir("vgent-ws-data-");
+    const repo = await seededRepo();
+    const project = projectOf(repo);
+
+    // `rm -rf`: git still lists the worktree.
+    const removed = "rmrfdir0-0000-0000-0000-000000000001";
+    const first = await createWorktree({ dataDir, project, threadId: removed });
+    await writeFile(join(first.path, "done.txt"), "提交过\n");
+    await run(first.path, "add", "-A");
+    await run(first.path, "commit", "-q", "-m", "任务的提交");
+    const head = (await run(first.path, "rev-parse", "HEAD")).stdout.trim();
+    await writeFile(join(first.path, "lost.txt"), "没提交\n");
+    await rm(first.path, { recursive: true, force: true });
+
+    const { snapshotPath } = await reclaimWorktree({ dataDir, project, thread: threadOf(removed, first) });
+    expect(JSON.parse(await readFile(join(snapshotPath, "manifest.json"), "utf8"))).toMatchObject({ head, branch: first.branch });
+    expect((await run(repo, "worktree", "list", "--porcelain")).stdout).not.toContain(first.path);
+    const restored = await restoreWorktree({ dataDir, project, thread: threadOf(removed, { ...first, reclaimed: true, snapshotPath }), snapshotPath });
+    expect(restored.branch).toBe(first.branch);
+    expect(await readFile(join(first.path, "done.txt"), "utf8")).toBe("提交过\n");
+    await expect(readFile(join(first.path, "lost.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // `git worktree remove`, branch deleted too: only the anchor is left.
+    const pruned = "prunedir-0000-0000-0000-000000000001";
+    const second = await createWorktree({ dataDir, project, threadId: pruned });
+    await run(repo, "worktree", "remove", "--force", second.path);
+    await run(repo, "branch", "-D", second.branch);
+    const anchored = await reclaimWorktree({ dataDir, project, thread: threadOf(pruned, second) });
+    expect(JSON.parse(await readFile(join(anchored.snapshotPath, "manifest.json"), "utf8"))).toMatchObject({ head: second.baseCommit });
+    await restoreWorktree({ dataDir, project, thread: threadOf(pruned, { ...second, reclaimed: true, snapshotPath: anchored.snapshotPath }), snapshotPath: anchored.snapshotPath });
+    expect((await run(second.path, "rev-parse", "HEAD")).stdout.trim()).toBe(second.baseCommit);
+
+    // Nothing of the task left in git: there is nothing to restore from.
+    const gone = "nothing0-0000-0000-0000-000000000001";
+    const third = await createWorktree({ dataDir, project, threadId: gone });
+    await run(repo, "worktree", "remove", "--force", third.path);
+    await run(repo, "branch", "-D", third.branch);
+    await run(repo, "update-ref", "-d", `refs/vgent/tasks/${gone}`);
+    await expect(reclaimWorktree({ dataDir, project, thread: threadOf(gone, third) })).rejects.toMatchObject({ code: "workspace_missing" });
+  }, 30_000);
+
   it("takes a failed restore back so the next one starts clean", async () => {
     const dataDir = await tempDir("vgent-ws-data-");
     const repo = await seededRepo();

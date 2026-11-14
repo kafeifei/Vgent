@@ -117,7 +117,7 @@ function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<stri
   });
 }
 
-async function exists(location: string): Promise<boolean> {
+export async function exists(location: string): Promise<boolean> {
   try {
     await lstat(location);
     return true;
@@ -475,6 +475,42 @@ async function latestArchive(dataDir: string, threadId: string): Promise<string 
   return newest?.path;
 }
 
+async function writeArchiveManifest(dataDir: string, threadId: string, stood: Pick<ArchiveManifest, "head" | "branch" | "archive">): Promise<string> {
+  const snapshotPath = join(snapshotsDir(dataDir, threadId), randomUUID());
+  await mkdir(snapshotPath, { recursive: true, mode: 0o700 });
+  await writeJsonAtomic(join(snapshotPath, "manifest.json"), {
+    version: 2,
+    threadId,
+    createdAt: new Date().toISOString(),
+    ...stood,
+  } satisfies ArchiveManifest);
+  return snapshotPath;
+}
+
+/**
+ * Where a worktree whose directory is gone last stood, from what git still
+ * has: its registration if `git worktree prune` has not run since, else the
+ * task's branch, else the commit the task started from.
+ */
+async function lastKnownHead(owner: WorkspaceOwnership, threadId: string, workspacePath: string): Promise<Pick<ArchiveManifest, "head" | "branch"> | undefined> {
+  const commitAt = (rev: string): Promise<string | undefined> =>
+    git(owner.projectPath, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}^{commit}`]).then(
+      (output) => output.trim(),
+      () => undefined,
+    );
+  const entries = await worktreeEntries(owner.projectPath);
+  const at = entries.indexOf(`worktree ${workspacePath}`);
+  if (at >= 0) {
+    const end = entries.indexOf("", at);
+    const record = entries.slice(at + 1, end < 0 ? undefined : end);
+    const head = await commitAt(record.find((entry) => entry.startsWith("HEAD "))?.slice("HEAD ".length) ?? "");
+    // A detached HEAD is recorded the way `currentBranch` names one: by its commit.
+    if (head != null) return { head, branch: record.find((entry) => entry.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length) ?? head };
+  }
+  const head = (await commitAt(`refs/heads/${owner.branch}`)) ?? (await commitAt(anchorRef(threadId)));
+  return head != null ? { head, branch: owner.branch } : undefined;
+}
+
 // --- reclaim / restore --------------------------------------------------
 
 /**
@@ -522,8 +558,14 @@ export async function reclaimWorktree(
       if (!(await exists(workspacePath))) {
         // A reclaim the last process finished but never got to record.
         const previous = await latestArchive(dataDir, thread.id);
-        if (previous == null) throw new ConflictError("工作目录不存在", "workspace_missing");
-        return { snapshotPath: previous };
+        if (previous != null) return { snapshotPath: previous };
+        // Or the directory was removed outside Vgent. Its uncommitted work went
+        // with it; what the task committed is what a restore brings back.
+        const last = await lastKnownHead(owner, thread.id, workspacePath);
+        if (last == null) throw new ConflictError("工作目录不存在", "workspace_missing");
+        // A registration left behind would make `worktree add` refuse the path.
+        await removeRegistered(owner.projectPath, workspacePath);
+        return { snapshotPath: await writeArchiveManifest(dataDir, thread.id, last) };
       }
 
       const trees = await captureTrees(workspacePath);
@@ -552,16 +594,7 @@ export async function reclaimWorktree(
       // HEAD stays reachable even if the branch moves on or is deleted before 取消归档.
       await git(workspacePath, ["update-ref", anchorRef(thread.id), trees.baseCommit]);
 
-      const snapshotPath = join(snapshotsDir(dataDir, thread.id), randomUUID());
-      await mkdir(snapshotPath, { recursive: true, mode: 0o700 });
-      await writeJsonAtomic(join(snapshotPath, "manifest.json"), {
-        version: 2,
-        threadId: thread.id,
-        head: trees.baseCommit,
-        branch,
-        createdAt: new Date().toISOString(),
-        ...(archive != null ? { archive } : {}),
-      } satisfies ArchiveManifest);
+      const snapshotPath = await writeArchiveManifest(dataDir, thread.id, { head: trees.baseCommit, branch, ...(archive != null ? { archive } : {}) });
 
       // Re-checked immediately before the only destructive call.
       await verifyOwnership({ dataDir, project, thread });

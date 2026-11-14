@@ -2,10 +2,29 @@ import type { ThreadPatch, ThreadStore } from "./store/threads.js";
 import type { RunManager } from "./runs.js";
 import type { Logger, Project, ThreadRecord, ThreadTransition, ThreadWorkspace } from "./types.js";
 import { ConflictError } from "./errors.js";
-import { discardSnapshot, reclaimWorktree, restoreWorktree } from "./workspace.js";
+import { discardSnapshot, exists, reclaimWorktree, restoreWorktree } from "./workspace.js";
 
 export function createdSince(startedAt: string): NonNullable<ThreadWorkspace["created"]> {
   return { startedAt, finishedAt: new Date().toISOString() };
+}
+
+/**
+ * A worktree whose directory went without the record saying so: deleted
+ * outside Vgent. The record is made to say what the disk does — 已回收, with
+ * 「恢复工作目录」 bringing back what the task committed. `undefined` when the
+ * directory is there; throws when nothing of the task is left in git either.
+ */
+export async function reclaimMissingWorktree(options: {
+  dataDir: string;
+  threads: ThreadStore;
+  project: Project;
+  thread: ThreadRecord;
+}): Promise<ThreadRecord | undefined> {
+  const { dataDir, threads, project, thread } = options;
+  const workspace = thread.workspace;
+  if (workspace == null || workspace.reclaimed === true || (await exists(workspace.path))) return undefined;
+  const { snapshotPath } = await reclaimWorktree({ dataDir, project, thread });
+  return threads.update(thread.id, { workspace: { ...workspace, reclaimed: true, snapshotPath } });
 }
 
 /** Worktree archive/restore state, separate from HTTP routing and turn execution. */

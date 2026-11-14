@@ -51,6 +51,8 @@ import type {
 } from "./types.js";
 import { silentLogger } from "./types.js";
 import { whenSetupSettled } from "./worktree-setup.js";
+import { exists } from "./workspace.js";
+import { reclaimMissingWorktree } from "./workspace-lifecycle.js";
 import { createThreadLifecycle } from "./thread-lifecycle.js";
 
 /** Mid-turn persists are at least this far apart; the final one always lands. */
@@ -1319,6 +1321,19 @@ export function createRunManager(options: {
     }
     if (thread.workspace?.reclaimed === true) {
       throw new ConflictError("此任务的工作目录已回收，请先恢复后再运行", "workspace_reclaimed");
+    }
+    // A directory deleted outside Vgent. An engine started in it fails with
+    // `spawn <its binary> ENOENT`: Node blames the command for a missing cwd.
+    const project = await waitFor(projectOfThread(projects, dataDir, thread));
+    if (project != null && thread.workspace != null) {
+      const gone = thread.workspace.path;
+      const marked = await waitFor(reclaimMissingWorktree({ dataDir, threads, project, thread }).catch((error: unknown) => {
+        log.warn(`线程 ${threadId} 的工作目录不在了，也没能记为已回收`, error);
+        throw new ConflictError(`此任务的工作目录不存在：${gone}`, "workspace_missing");
+      }));
+      if (marked != null) throw new ConflictError("此任务的工作目录已不在磁盘上，请先恢复后再运行", "workspace_reclaimed");
+    } else if (project != null && !(await waitFor(exists(project.repoPath)))) {
+      throw new ConflictError(`项目文件夹不存在：${project.repoPath}`, "project_path_missing");
     }
     const factory = registry[thread.engine];
     if (factory == null) throw new BadRequestError(`未知引擎: ${thread.engine}`, "unknown_engine");

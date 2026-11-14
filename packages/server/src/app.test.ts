@@ -945,6 +945,49 @@ describe("createApp", () => {
     expect(await reclaimed.json()).toMatchObject({ error: { code: "workspace_reclaimed" } });
   });
 
+  it("turns a worktree deleted outside Vgent into a reclaimed one instead of starting an engine in it", async () => {
+    const dir = await tempDir();
+    const fake = createFakeEngine();
+    const app = makeApp(dir, fake.factory);
+    const project = await (await postJson(app, "/api/projects", { repoPath: await gitRepo() })).json() as Project;
+    const create = async () => await (await postJson(app, "/api/threads", { projectId: project.id, engine: "claude-code", workspace: "worktree" })).json() as ThreadRecord;
+
+    // Found by the message that can no longer run.
+    const thread = await create();
+    await rm(workspaceOf(thread), { recursive: true, force: true });
+    const start = await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "开始")] });
+    expect(start.status).toBe(409);
+    expect(await start.json()).toMatchObject({ error: { code: "workspace_reclaimed" } });
+    expect(fake.created).toHaveLength(0);
+    expect((await (await request(app, `/api/threads/${thread.id}`)).json() as ThreadRecord).workspace).toMatchObject({ reclaimed: true });
+    expect((await postJson(app, `/api/threads/${thread.id}/workspace/restore`, {})).status).toBe(200);
+    await readSse(await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u2", "恢复后开始")] }));
+    expect(fake.created).toHaveLength(1);
+
+    // Archiving one works too, and the next launch finds the rest.
+    const archived = await create();
+    await rm(workspaceOf(archived), { recursive: true, force: true });
+    expect((await request(app, `/api/threads/${archived.id}`, { method: "PATCH", body: JSON.stringify({ archived: true }) })).status).toBe(200);
+    const waiting = await create();
+    await rm(workspaceOf(waiting), { recursive: true, force: true });
+    const next = makeApp(dir, fake.factory);
+    await vi.waitFor(async () => {
+      expect((await (await request(next, `/api/threads/${waiting.id}`)).json() as ThreadRecord).workspace).toMatchObject({ reclaimed: true });
+    }, { timeout: 10_000 });
+  }, 30_000);
+
+  it("refuses a turn in a project folder that is gone", async () => {
+    const fake = createFakeEngine();
+    const app = makeApp(await tempDir(), fake.factory);
+    const repo = await gitRepo();
+    const { thread } = await setupThread(app, repo);
+    await rm(repo, { recursive: true, force: true });
+    const start = await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "开始")] });
+    expect(start.status).toBe(409);
+    expect(await start.json()).toMatchObject({ error: { code: "project_path_missing" } });
+    expect(fake.created).toHaveLength(0);
+  });
+
   it("holds the task throughout an explicit reclaim, excluding starts and other lifecycle operations", async () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();

@@ -29,6 +29,7 @@ import {
 import { UI_MESSAGE_STREAM_HEADERS, createUIMessageStreamResponse, type LanguageModel, type UIMessage } from "ai";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { streamSSE } from "hono/streaming";
+import { readChatRequest } from "./chat-request.js";
 import { createCheckpoint, deleteCheckpoints, listCheckpointCommits, pinBaseline, restoreCheckpoint } from "./checkpoints.js";
 import { compactThread } from "./compact.js";
 import { BadRequestError, ConflictError, EngineUnavailableError, NotFoundError, UnauthorizedError, UpstreamModelError, VgentServerError } from "./errors.js";
@@ -2034,10 +2035,11 @@ export function createApp(options: CreateAppOptions): VgentApp {
   app.post("/api/chat/:threadId", async (c) => {
     await recovered;
     const threadId = c.req.param("threadId");
-    const body = (await c.req.json().catch(() => undefined)) as { messages?: unknown } | undefined;
-    if (body?.messages == null) throw new BadRequestError("缺少 messages", "invalid_messages");
+    // What is new, not the conversation: a user message, or answers to the open
+    // turn. The history is the stored one (see `chat-request.ts`).
+    const request = readChatRequest(await c.req.json().catch(() => undefined));
     assertNotArchived(await threadOf(threadId));
-    const hub = await runs.start(threadId, body.messages);
+    const hub = await runs.start(threadId, request);
     return createUIMessageStreamResponse({
       stream: hub.subscribe(c.req.raw.signal),
       headers: UI_MESSAGE_STREAM_HEADERS,

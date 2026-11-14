@@ -3,6 +3,7 @@
  */
 export { createApp, VGENT_SERVER_VERSION, type CreateAppOptions, type VgentApp } from "./app.js";
 export { createChunkHub, type ChunkHub } from "./chunk-hub.js";
+export type { ApprovalAnswer, ChatRequestBody, OutputAnswer, TurnAnswers } from "./chat-request.js";
 export {
   partitionUndo,
   planThreeWayApply,

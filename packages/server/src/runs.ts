@@ -19,6 +19,7 @@ import {
 } from "ai";
 import { prepareAttachments } from "./attachments.js";
 import { createAfterCheckpoint, createCheckpoint, deleteCheckpoints, pinBaseline } from "./checkpoints.js";
+import { answerOpenTurn, answersIn, isChatRequest, type ChatRequest } from "./chat-request.js";
 import type { ChunkHub } from "./chunk-hub.js";
 import { createChunkHub } from "./chunk-hub.js";
 import { BadRequestError, ConflictError, NotFoundError, TurnResumeFailedError, VgentServerError } from "./errors.js";
@@ -292,8 +293,13 @@ export interface RunManager {
    * Start a turn. Rejects with `TurnStartCancelledError` (409) when `stop()`
    * arrives before the turn has a run — the wait behind a worktree's setup
    * included — in which case nothing of it was written.
+   *
+   * `request` is what a client posted, as `readChatRequest` sorted it: a new
+   * user message or answers to the open turn. A bare array is still taken, as
+   * the whole-conversation request it used to be (`kind: "history"`). All three
+   * are held against the stored history; none of them replaces any of it.
    */
-  start(threadId: string, uiMessages: unknown): Promise<ChunkHub>;
+  start(threadId: string, request: ChatRequest | readonly unknown[]): Promise<ChunkHub>;
   /** Claim a persisted crash recovery once, serialized with manual starts and stops. */
   resumeInterrupted(threadId: string): Promise<void>;
   /**
@@ -516,9 +522,10 @@ export function createRunManager(options: {
   };
 
   /**
-   * Fold the client's latest message into the stored thread. `useChat` posts
-   * the whole array; only its tail is new — either a fresh user message, or the
-   * assistant message re-sent with approval responses / client tool outputs.
+   * Fold one message into a history: in place of the one with its id, or at the
+   * end. The turn's own assistant message goes in this way as it grows, and so
+   * does the user message that starts a turn (see `readTurn` for which of those
+   * a client may send).
    */
   const mergeIncoming = (stored: UIMessage[], incoming: UIMessage[]): UIMessage[] => {
     const last = incoming.at(-1);
@@ -532,14 +539,76 @@ export function createRunManager(options: {
     return [...stored, last];
   };
 
+  /** The one message a request can add as a prompt, unchecked; nothing for answers. */
+  const promptCandidate = (request: ChatRequest): unknown =>
+    request.kind === "prompt" ? request.message : request.kind === "history" && Array.isArray(request.messages) ? request.messages.at(-1) : undefined;
+
+  /**
+   * What a request adds to the record, decided against the record itself: the
+   * user message that starts a new turn, or the stored history with the open
+   * turn's answers applied.
+   *
+   * New prompt or continuation is the request's to say and the record's to
+   * confirm. `message` is a prompt and has to be a user message; `answers`
+   * continue the open turn; a `messages` array says it with the role of its last
+   * message, as it always did — and every message before that one is validated,
+   * as before, and otherwise not read.
+   *
+   * What a client cannot do is rewrite what the record holds. A prompt whose id
+   * is already in the history is refused unless it is the very last message — a
+   * question nothing has answered yet, sent again. Answers go through
+   * `answerOpenTurn`: only onto calls of the last assistant message that are
+   * waiting for them, never as that message's replacement. `host` is for the
+   * messages this server makes itself (a queued message, 自动继续), which may
+   * take the place of their own earlier copy wherever it sits.
+   */
+  const readTurn = async (
+    thread: ThreadRecord,
+    request: ChatRequest,
+    host: boolean,
+  ): Promise<{ prompt: UIMessage } | { continued: UIMessage[] }> => {
+    const continueWith = async (answers: Parameters<typeof answerOpenTurn>[1], whole = false): Promise<{ continued: UIMessage[] }> => {
+      const continued = answerOpenTurn(thread.messages, answers, { whole });
+      // The answered message is the record's own plus what the client gave;
+      // it is checked the way the copy a client used to post was.
+      const answered = withToolInputs(continued.slice(-1));
+      const checked = await safeValidateUIMessages({ messages: answered });
+      if (!checked.success) {
+        log.warn(`线程 ${thread.id} 的回答未通过校验`, checked.error);
+        throw new BadRequestError(`消息格式不合法${await locateInvalid(answered)}`, "invalid_messages");
+      }
+      return { continued };
+    };
+    if (request.kind === "answers") return continueWith(request.answers);
+
+    const posted = request.kind === "prompt" ? [request.message] : request.messages;
+    const repaired = Array.isArray(posted) ? withToolInputs(posted as UIMessage[]) : posted;
+    const result = await safeValidateUIMessages({ messages: repaired });
+    if (!result.success) {
+      // The SDK's message carries the whole history as JSON — for the log, not the user.
+      log.warn(`线程 ${thread.id} 的消息未通过校验`, result.error);
+      throw new BadRequestError(`消息格式不合法${await locateInvalid(repaired)}`, "invalid_messages");
+    }
+    const last = result.data.at(-1);
+    if (last == null) throw new BadRequestError("消息为空", "invalid_messages");
+    if (last.role === "assistant" && request.kind === "history") return continueWith(answersIn(last), true);
+    if (last.role !== "user") throw new BadRequestError("新消息必须是用户消息", "invalid_messages");
+    const position = thread.messages.findIndex((message) => message.id === last.id);
+    const unanswered = position === thread.messages.length - 1 && thread.messages[position]?.role === "user";
+    if (!host && position >= 0 && !unanswered) {
+      throw new ConflictError("这条消息已经在对话里了，不能再发一次", "message_exists");
+    }
+    return { prompt: last };
+  };
+
   /**
    * 每回合开始前的工作目录快照, stamped onto the user message that starts the
    * turn so 「恢复到此处」 knows where to go back to.
    *
-   * Only a turn a *new user message* starts gets one: an approval answer or a
-   * question reply continues the turn whose checkpoint already describes the
-   * tree it began from. `undefined` — never a throw — for a continuation, a
-   * directory that is not a git repo, or a snapshot that failed.
+   * Only a turn a *new user message* starts gets one, so only such a turn asks:
+   * an approval answer or a question reply continues the turn whose checkpoint
+   * already describes the tree it began from. `undefined` — never a throw — for
+   * a directory that is not a git repo, or a snapshot that failed.
    *
    * It takes the snapshot and nothing more: the task's 基线 is pinned by the
    * caller (`recordBaseline`) once the start's `running` write has landed. A
@@ -548,11 +617,7 @@ export function createRunManager(options: {
    * whatever the user then changed by hand before sending again would count as
    * the task's work.
    */
-  const checkpointForTurn = async (
-    thread: ThreadRecord,
-    incoming: UIMessage[],
-  ): Promise<{ checkpoint: MessageCheckpoint; repoPath: string } | undefined> => {
-    if (incoming.at(-1)?.role !== "user") return undefined;
+  const checkpointForTurn = async (thread: ThreadRecord): Promise<{ checkpoint: MessageCheckpoint; repoPath: string } | undefined> => {
     const project = await projectOfThread(projects, dataDir, thread).catch(() => undefined);
     if (project == null) return undefined;
     const repoPath = thread.workspace?.path ?? project.repoPath;
@@ -586,12 +651,11 @@ export function createRunManager(options: {
     });
   };
 
-  /** The incoming list with the checkpoint stamped onto its last (user) message. */
-  const withCheckpoint = (incoming: UIMessage[], checkpoint: MessageCheckpoint | undefined): UIMessage[] => {
-    const last = incoming.at(-1);
-    if (checkpoint == null || last == null) return incoming;
-    const metadata: ThreadMessageMetadata = { ...(last.metadata as ThreadMessageMetadata | undefined), checkpoint };
-    return [...incoming.slice(0, -1), { ...last, metadata }];
+  /** The user message that starts a turn, with the turn's checkpoint stamped onto it. */
+  const withCheckpoint = (prompt: UIMessage, checkpoint: MessageCheckpoint | undefined): UIMessage => {
+    if (checkpoint == null) return prompt;
+    const metadata: ThreadMessageMetadata = { ...(prompt.metadata as ThreadMessageMetadata | undefined), checkpoint };
+    return { ...prompt, metadata };
   };
 
   /** The user message one turn hangs off: the last one carrying a 每回合快照. */
@@ -1253,11 +1317,12 @@ export function createRunManager(options: {
    * task, the way Cursor keeps it above 「Worktree creation failed」, instead of
    * vanishing with the refused turn. It names the task, as it would have.
    */
-  const keepHeldBackMessage = async (threadId: string, uiMessages: unknown): Promise<void> => {
+  const keepHeldBackMessage = async (threadId: string, request: ChatRequest): Promise<void> => {
     const thread = await threads.get(threadId);
     if (thread == null || thread.workspaceState !== "failed" || thread.messages.length > 0) return;
-    const result = await safeValidateUIMessages({ messages: uiMessages });
-    if (!result.success) return;
+    const candidate = promptCandidate(request);
+    const result = candidate == null ? undefined : await safeValidateUIMessages({ messages: [candidate] });
+    if (result?.success !== true) return;
     const kept = result.data.filter((message) => message.role === "user");
     if (kept.length === 0) return;
     const title = thread.title === DEFAULT_THREAD_TITLE ? deriveThreadTitle(kept) : undefined;
@@ -1272,10 +1337,11 @@ export function createRunManager(options: {
    */
   const startTurnUnlocked = async (
     threadId: string,
-    uiMessages: unknown,
+    request: ChatRequest,
     pending: PendingStart,
-    recovery?: { id: string; note: string },
+    origin: { recovery?: { id: string; note: string }; host?: boolean } = {},
   ): Promise<ChunkHub> => {
+    const { recovery } = origin;
     // 停止 can land at any of the awaits below, and this turn has no run yet for
     // it to find. Every wait that can be long is cut short by it, and every look
     // between two of them gives up if it already came.
@@ -1304,7 +1370,7 @@ export function createRunManager(options: {
     } catch (error) {
       // A start the user stopped while it waited was never a message to keep.
       if (!(signal.aborted && error === signal.reason)) {
-        await keepHeldBackMessage(threadId, uiMessages).catch((failure: unknown) =>
+        await keepHeldBackMessage(threadId, request).catch((failure: unknown) =>
           log.warn(`保留线程 ${threadId} 的首条消息失败`, failure),
         );
       }
@@ -1357,31 +1423,26 @@ export function createRunManager(options: {
     // HTTP response instead of an unhandled rejection.
     await waitFor((async () => factory.ensureAvailable?.({ thread, dataDir }))());
 
-    const repaired = Array.isArray(uiMessages) ? withToolInputs(uiMessages as UIMessage[]) : uiMessages;
-    const result = await safeValidateUIMessages({ messages: repaired });
-    if (!result.success) {
-      // The SDK's message carries the whole history as JSON — for the log, not the user.
-      log.warn(`线程 ${threadId} 的消息未通过校验`, result.error);
-      throw new BadRequestError(`消息格式不合法${await locateInvalid(repaired)}`, "invalid_messages");
-    }
-    const validated = result.data;
-    if (validated.length === 0) throw new BadRequestError("消息为空", "invalid_messages");
+    // A new user message, or the open turn's answers on the record's own copy.
+    const turn = await readTurn(thread, request, origin.host === true);
+    const prompt = "prompt" in turn ? turn.prompt : undefined;
 
     // Setup has settled and the engine has not started: this is the moment
     // the working directory still looks the way the user saw it.
     assertNotCancelled();
-    const taken = await checkpointForTurn(thread, validated);
+    const taken = prompt != null ? await checkpointForTurn(thread) : undefined;
     const checkpoint = taken?.checkpoint;
-    // The client posts the history back, but only its tail is merged: the stored
-    // copy needs the same repair, or the engine converts the broken parts.
-    // A turn picked back up (an approval answered after a stop, say) is no
-    // longer ended; a new user message has no ending to clear.
+    // The history is the stored one, with what the request adds folded in; it
+    // gets the same repair a posted copy does, or the engine converts the
+    // broken parts. A turn picked back up (an approval answered after a stop,
+    // say) is no longer ended; a new user message has no ending to clear.
+    const promoted = prompt != null && thread.queue?.some((item) => item.mode === "steer" && item.id === prompt.id) === true;
     const merged = withTurnEnd(
-      withAfterFallback(withToolInputs(mergeIncoming(
-        withoutPromotedSteers(thread.messages, validated.filter(input => input.role === "user" &&
-          thread.queue?.some(item => item.mode === "steer" && item.id === input.id))),
-        withCheckpoint(validated, checkpoint),
-      )), checkpoint),
+      withAfterFallback(withToolInputs(
+        "continued" in turn
+          ? turn.continued
+          : mergeIncoming(withoutPromotedSteers(thread.messages, promoted ? [turn.prompt] : []), [withCheckpoint(turn.prompt, checkpoint)]),
+      ), checkpoint),
       undefined,
     );
     // A new user message abandons a turn parked on the human (see `runTurn`), and
@@ -1390,13 +1451,12 @@ export function createRunManager(options: {
     // releases the parked engine itself and closes them on disk, and every write
     // the run makes from its own copy of the history would open them again: an
     // approval card for an engine that no longer exists.
-    const messages =
-      parked.has(threadId) && validated.at(-1)?.role === "user" ? closePendingToolParts(merged, ABANDONED_TURN_TEXT) : merged;
+    const messages = parked.has(threadId) && prompt != null ? closePendingToolParts(merged, ABANDONED_TURN_TEXT) : merged;
     // 从恢复点继续: the marker goes away with this message — the task is moving
     // forward from here — and the model is told once, in this turn's input, what
     // happened to the files it may remember writing.
     const restored =
-      thread.restoredTo != null && validated.at(-1)?.role === "user"
+      thread.restoredTo != null && prompt != null
         ? restoreNote(thread.messages, thread.restoredTo.messageId)
         : undefined;
     // 分叉后的第一轮: an engine whose session keeps its own history has none of
@@ -1536,11 +1596,16 @@ export function createRunManager(options: {
       },
     );
 
-  const startTurn = (threadId: string, uiMessages: unknown, onCancelled?: (cause: CancelCause) => Promise<void>): Promise<ChunkHub> => {
+  const startTurn = (
+    threadId: string,
+    request: ChatRequest,
+    onCancelled?: (cause: CancelCause) => Promise<void>,
+    origin: { host?: boolean } = {},
+  ): Promise<ChunkHub> => {
     // 压缩中: refused before it is even on its way, so a claim never has a start
     // under it that read the history before the summary was asked for.
     try { lifecycle.assertAvailable(threadId); } catch (error) { return Promise.reject(error); }
-    return beginStart(threadId, (pending) => startTurnUnlocked(threadId, uiMessages, pending), onCancelled);
+    return beginStart(threadId, (pending) => startTurnUnlocked(threadId, request, pending, origin), onCancelled);
   };
 
   /**
@@ -1550,10 +1615,11 @@ export function createRunManager(options: {
    * else left queued. A `/compact` request is the client's, not words of the
    * user's to keep; an approval answer stays with its parked engine.
    */
-  const keepForNextLaunch = async (threadId: string, uiMessages: unknown): Promise<void> => {
+  const keepForNextLaunch = async (threadId: string, request: ChatRequest): Promise<void> => {
     const queue = options.queue;
-    if (queue == null || !Array.isArray(uiMessages)) return;
-    const result = await safeValidateUIMessages({ messages: uiMessages.slice(-1) });
+    const candidate = promptCandidate(request);
+    if (queue == null || candidate == null) return;
+    const result = await safeValidateUIMessages({ messages: [candidate] });
     const message = result.success ? result.data[0] : undefined;
     if (message?.role !== "user" || (message.metadata as ThreadMessageMetadata | undefined)?.compactRequested != null) return;
     const text = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
@@ -1588,17 +1654,17 @@ export function createRunManager(options: {
     try {
       // Built the way the web builds it, because from here on it is the same
       // message: `start` stamps its checkpoint and folds it into the history.
-      await startTurn(threadId, [{ id: item.id, role: "user", parts: [
+      await startTurn(threadId, { kind: "prompt", message: { id: item.id, role: "user", parts: [
         ...(item.text.trim() ? [{ type: "text" as const, text: item.text }] : []),
         ...(item.files ?? []),
-      ] }], async (cause) => {
+      ] } }, async (cause) => {
         await putBack();
         // 停止 landed while the item was on its way. Stopping a running turn
         // leaves the task `interrupted`, and that is what keeps its queue where
         // it is; a stop is a stop, whether or not the turn had begun. A shutdown
         // leaves the task as it was, so the next launch sends the item.
         if (cause === "stop") await holdQueue(threadId);
-      });
+      }, { host: true });
       return item;
     } catch (error) {
       // A cancelled start has put its item back already, above.
@@ -1721,10 +1787,12 @@ export function createRunManager(options: {
   };
 
   const manager: RunManager = {
-    start: (threadId, uiMessages) =>
-      startTurn(threadId, uiMessages, async (cause) => {
-        if (cause === "shutdown") await keepForNextLaunch(threadId, uiMessages);
-      }),
+    start: (threadId, input) => {
+      const request: ChatRequest = isChatRequest(input) ? input : { kind: "history", messages: input };
+      return startTurn(threadId, request, async (cause) => {
+        if (cause === "shutdown") await keepForNextLaunch(threadId, request);
+      });
+    },
 
     resumeInterrupted(threadId) {
       // A host operation holds the files still. Keep the recovery request and
@@ -1744,11 +1812,14 @@ export function createRunManager(options: {
           // A crashed runtime cannot be continued by replaying its tool results.
           // Keep the last completed native session but start a fresh prompt turn.
           await clearContinueFrom(threadId);
-          await startTurnUnlocked(threadId, [{
+          await startTurnUnlocked(threadId, { kind: "prompt", message: {
             id: thread.restartRecovery,
             role: "user",
             parts: [{ type: "text", text: RESTART_RESUME_TEXT }],
-          }], pending, { id: thread.restartRecovery, note: restartNote(thread, registry[thread.engine]?.statelessTurns !== true) });
+          } }, pending, {
+            recovery: { id: thread.restartRecovery, note: restartNote(thread, registry[thread.engine]?.statelessTurns !== true) },
+            host: true,
+          });
           log.info(`线程 ${threadId} 已自动继续意外退出前的任务`);
         } catch (error) {
           // 停止 has let go of the intent already, and the shutdown keeps it for

@@ -29,3 +29,10 @@ custom-protocol = ["tauri/custom-protocol"]
 codegen-units = 1
 lto = true
 strip = true
+
+# Proc macros and build scripts are loaded by the compiler, not shipped. On
+# macOS 27 a stripped proc-macro dylib built for the 12.0 deployment target is
+# refused by dyld ("mis-aligned LINKEDIT string pool"), which fails the build
+# with "can't find crate for `…_proc_macro`". The app binary is still stripped.
+[profile.release.build-override]
+strip = false

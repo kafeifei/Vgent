@@ -9,12 +9,9 @@ import {
   readUIMessageStream,
   safeValidateUIMessages,
   toUIMessageStream,
-  type DynamicToolUIPart,
   type FileUIPart,
-  type ModelMessage,
   type TextStreamPart,
   type ToolSet,
-  type ToolUIPart,
   type UIMessage,
   type UIMessageChunk,
 } from "ai";
@@ -26,7 +23,6 @@ import { createChunkHub } from "./chunk-hub.js";
 import { BadRequestError, ConflictError, NotFoundError, TurnResumeFailedError, VgentServerError } from "./errors.js";
 import { effectivePermission } from "./engines/capabilities.js";
 import type { EngineContext, EngineRegistry, EngineRunner } from "./engines/registry.js";
-import { statelessEngines } from "./engines/registry.js";
 import type { QueueStore } from "./queue.js";
 import { forkNote } from "./fork.js";
 import { projectOfThread } from "./no-project.js";
@@ -48,8 +44,6 @@ import type {
   QueuedMessage,
   ThreadMessageMetadata,
   ThreadRecord,
-  ThreadStatus,
-  TurnEnd,
   UsageInfo,
 } from "./types.js";
 import { silentLogger } from "./types.js";
@@ -57,6 +51,62 @@ import { whenSetupSettled } from "./worktree-setup.js";
 import { exists } from "./workspace.js";
 import { reclaimMissingWorktree } from "./workspace-lifecycle.js";
 import { createThreadLifecycle } from "./thread-lifecycle.js";
+import { recoverInterruptedThreads } from "./runs/boot-recovery.js";
+import {
+  AUTO_TITLE_MAX_LEN,
+  deriveStatus,
+  deriveThreadTitle,
+  locateInvalid,
+  marksUnread,
+  mergeIncoming,
+  promptCandidate,
+  stampMetadata,
+  turnMessageIndex,
+  withAfterFallback,
+  withCheckpoint,
+  withRestoreNote,
+  withRunRecord,
+  withTurnEnd,
+} from "./runs/history.js";
+import {
+  ABANDONED_TURN_TEXT,
+  RESTART_INTERRUPT_TEXT,
+  RESTART_PENDING_TOOL_TEXT,
+  RESUME_FAILED_TEXT,
+  STOP_INTERRUPT_TEXT,
+  UNEXECUTED_TOOL_TEXT,
+  rawErrorText,
+} from "./runs/texts.js";
+import {
+  closePendingToolParts,
+  dropStreamingToolParts,
+  settleStreamingToolParts,
+  toClosedToolPart,
+  withChunkInput,
+  withToolInputs,
+} from "./runs/tool-parts.js";
+
+// Moved out, and still exported from here: what a run writes and how it reads a
+// history (`runs/texts.ts`, `runs/history.ts`, `runs/tool-parts.ts`), and what a
+// new process does with the turns the last one left open (`runs/boot-recovery.ts`).
+export {
+  ABANDONED_TURN_TEXT,
+  AUTO_TITLE_MAX_LEN,
+  closePendingToolParts,
+  deriveThreadTitle,
+  marksUnread,
+  rawErrorText,
+  recoverInterruptedThreads,
+  RESTART_INTERRUPT_TEXT,
+  RESTART_PENDING_TOOL_TEXT,
+  RESUME_FAILED_TEXT,
+  STOP_INTERRUPT_TEXT,
+  UNEXECUTED_TOOL_TEXT,
+  withRestoreNote,
+  withRunRecord,
+  withToolInputs,
+  withTurnEnd,
+};
 
 /** Mid-turn persists are at least this far apart; the final one always lands. */
 const PERSIST_INTERVAL_MS = 1000;
@@ -64,104 +114,11 @@ const PERSIST_INTERVAL_MS = 1000;
 /** How long `stop()` waits for a run to wind down before it forces the slot open. */
 const DEFAULT_STOP_TIMEOUT_MS = 10_000;
 
-/** Cap on the raw error text persisted to a thread record. */
-const RAW_ERROR_TEXT_MAX_LEN = 2000;
-
 /** A 每回合快照 slower than this is worth a line in the log, but never skipped. */
 const SLOW_CHECKPOINT_MS = 5_000;
 
-/**
- * 未读: what a turn settling into one of these means is「它自己停下了，你还没
- * 看过」—— done, failed, or parked on the human. `interrupted` is not among
- * them: the user pressed 停止, so there is nothing to call them back for.
- */
-const UNREAD_STATUSES: readonly ThreadStatus[] = ["idle", "error", "awaiting-approval", "awaiting-input"];
-
-/** Whether a turn that ended in `status` leaves the task 未读. */
-export const marksUnread = (status: ThreadStatus): boolean => UNREAD_STATUSES.includes(status);
-
-/**
- * The unmasked error text for a thread record. `getHarnessErrorMessage`
- * (used as `toUIMessageStream`'s `onError`) produces a client-safe string —
- * right for the SSE stream, but the thread record is local single-user data,
- * so it keeps the real message for debugging and later display.
- */
-export function rawErrorText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  // The SDK wraps a dropped connection as "Failed to process successful
-  // response", which says nothing; what happened is at the bottom of the
-  // `cause` chain ("other side closed", "terminated").
-  let root: unknown = error;
-  for (let depth = 0; depth < 5 && root instanceof Error && root.cause != null; depth += 1) root = root.cause;
-  const why = root !== error && root instanceof Error ? root.message.trim() : "";
-  const full = why !== "" && !text.includes(why) ? `${text.trim()}（${why}）` : text.trim();
-  return full.slice(0, RAW_ERROR_TEXT_MAX_LEN);
-}
-
 /** Whether an engine counted anything at all — a Codex bridge's `finish` can carry all zeros. */
 const counted = (usage: UsageInfo): boolean => (usage.inputTokens ?? 0) > 0 || (usage.outputTokens ?? 0) > 0;
-
-/** Cap on an auto-derived thread title. */
-export const AUTO_TITLE_MAX_LEN = 60;
-
-/**
- * The first line of the first user message, for a thread still carrying the
- * default title. Returns undefined when there is nothing usable to name it
- * with, so the placeholder stays.
- */
-export function deriveThreadTitle(messages: readonly UIMessage[]): string | undefined {
-  const first = messages.find((message) => message.role === "user");
-  if (first == null) return undefined;
-  const text = first.parts
-    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-    .map((part) => part.text)
-    .join("");
-  const line = text
-    .split("\n")
-    .find((candidate) => candidate.trim().length > 0)
-    ?.trim();
-  if (line == null || line.length === 0) return undefined;
-  return line.slice(0, AUTO_TITLE_MAX_LEN);
-}
-
-export const RESTART_INTERRUPT_TEXT = "服务已重启";
-export const RESTART_PENDING_TOOL_TEXT = "服务意外退出，工具结果未确认；继续前请先核实实际执行状态，不要直接重放";
-/** A turn that was frozen for the restart but could not be picked up again. */
-export const RESUME_FAILED_TEXT = "服务重启后未能恢复这一轮，请重新发送";
-export const STOP_INTERRUPT_TEXT = "已停止";
-export const ABANDONED_TURN_TEXT = "该轮已被新的提问取代";
-/** A call the engine started announcing but never ran — the turn ended first. */
-export const UNEXECUTED_TOOL_TEXT = "未执行";
-
-/**
- * `messages` with `end` recorded on the last user message — the one whose turn
- * just ended — or, with `undefined`, cleared from it. See `TurnEnd`.
- */
-export function withTurnEnd(messages: readonly UIMessage[], end: TurnEnd | undefined): UIMessage[] {
-  const index = messages.findLastIndex((message) => message.role === "user");
-  if (index < 0) return [...messages];
-  const message = messages[index]!;
-  const { turnEnd: previous, ...rest } = (message.metadata as ThreadMessageMetadata | undefined) ?? {};
-  if (end == null && previous == null) return [...messages];
-  const next = [...messages];
-  next[index] = { ...message, metadata: end == null ? rest : { ...rest, turnEnd: end } };
-  return next;
-}
-
-export function withRunRecord(messages: readonly UIMessage[], run: NonNullable<ThreadMessageMetadata["run"]>): UIMessage[] {
-  const index = messages.findLastIndex((message) => message.role === "user");
-  if (index < 0) return [...messages];
-  return messages.map((message, i) => (i === index ? { ...message, metadata: { ...(message.metadata as object), run } } : message));
-}
-
-type AnyToolUIPart = ToolUIPart | DynamicToolUIPart;
-
-/** A half-streamed tool part lifted out of a continuation seed, and where it sat. */
-interface DroppedToolPart {
-  /** Its index in the *stripped* part list, so putting it back restores its place. */
-  index: number;
-  part: AnyToolUIPart;
-}
 
 interface LiveRun {
   hub: ChunkHub;
@@ -546,28 +503,6 @@ export function createRunManager(options: {
   };
 
   /**
-   * Fold one message into a history: in place of the one with its id, or at the
-   * end. The turn's own assistant message goes in this way as it grows, and so
-   * does the user message that starts a turn (see `readTurn` for which of those
-   * a client may send).
-   */
-  const mergeIncoming = (stored: UIMessage[], incoming: UIMessage[]): UIMessage[] => {
-    const last = incoming.at(-1);
-    if (last == null) return stored;
-    const position = stored.findIndex((message) => message.id === last.id);
-    if (position >= 0) {
-      const next = [...stored];
-      next[position] = last;
-      return next;
-    }
-    return [...stored, last];
-  };
-
-  /** The one message a request can add as a prompt, unchecked; nothing for answers. */
-  const promptCandidate = (request: ChatRequest): unknown =>
-    request.kind === "prompt" ? request.message : request.kind === "history" && Array.isArray(request.messages) ? request.messages.at(-1) : undefined;
-
-  /**
    * What a request adds to the record, decided against the record itself: the
    * user message that starts a new turn, or the stored history with the open
    * turn's answers applied.
@@ -675,47 +610,6 @@ export function createRunManager(options: {
     });
   };
 
-  /** The user message that starts a turn, with the turn's checkpoint stamped onto it. */
-  const withCheckpoint = (prompt: UIMessage, checkpoint: MessageCheckpoint | undefined): UIMessage => {
-    if (checkpoint == null) return prompt;
-    const metadata: ThreadMessageMetadata = { ...(prompt.metadata as ThreadMessageMetadata | undefined), checkpoint };
-    return { ...prompt, metadata };
-  };
-
-  /** The user message one turn hangs off: the last one carrying a 每回合快照. */
-  const turnMessageIndex = (messages: readonly UIMessage[], before = messages.length): number => {
-    for (let i = Math.min(before, messages.length) - 1; i >= 0; i -= 1) {
-      const message = messages[i];
-      if (message?.role === "user" && (message.metadata as ThreadMessageMetadata | undefined)?.checkpoint != null) return i;
-    }
-    return -1;
-  };
-
-  /** `messages` with `patch` merged into the metadata of message `index`. */
-  const stampMetadata = (messages: readonly UIMessage[], index: number, patch: ThreadMessageMetadata): UIMessage[] => {
-    const message = messages[index]!;
-    const next = [...messages];
-    next[index] = { ...message, metadata: { ...(message.metadata as ThreadMessageMetadata | undefined), ...patch } };
-    return next;
-  };
-
-  /**
-   * A previous turn that never got its own after-snapshot — the process died on
-   * it, or it was abandoned while parked on an approval — borrows this turn's
-   * before-snapshot as its end state. It is the tree the user is looking at as
-   * they send the next message, so it is the truest answer left; the edits they
-   * made in between ride along with that turn, the same imprecision a turn that
-   * ends normally already has.
-   */
-  const withAfterFallback = (messages: readonly UIMessage[], checkpoint: MessageCheckpoint | undefined): UIMessage[] => {
-    if (checkpoint == null) return [...messages];
-    const index = turnMessageIndex(messages, messages.length - 1);
-    if (index < 0) return [...messages];
-    const metadata = messages[index]!.metadata as ThreadMessageMetadata | undefined;
-    if (metadata?.checkpointAfter != null) return [...messages];
-    return stampMetadata(messages, index, { checkpointAfter: checkpoint });
-  };
-
   /**
    * 回合结束后的快照, taken once the turn is really over and the engine is put
    * away. Deliberately *after* the status update the user is watching for — the
@@ -749,19 +643,6 @@ export function createRunManager(options: {
           await deleteCheckpoints({ repoPath, threadId, log });
         }
       });
-  };
-
-  const deriveStatus = (assistant: UIMessage | undefined): ThreadStatus => {
-    if (assistant == null) return "idle";
-    for (const part of assistant.parts) {
-      if (isToolUIPart(part) && part.state === "approval-requested") return "awaiting-approval";
-    }
-    for (const part of assistant.parts) {
-      // A tool call with an input but no output and no execute on the server
-      // (`askUserQuestions`) is waiting for the human, not for the engine.
-      if (isToolUIPart(part) && part.state === "input-available") return "awaiting-input";
-    }
-    return "idle";
   };
 
   /**
@@ -2035,249 +1916,4 @@ export function createRunManager(options: {
     },
   };
   return manager;
-}
-
-/**
- * 恢复之后的第一轮: the one sentence appended to the last user message of the
- * *converted* history.
- *
- * That message is the one every engine is guaranteed to read — the harness
- * sessions collapse the array down to exactly it — so this reaches Claude Code,
- * Codex and the self-built engine alike without a per-engine hook. It is also
- * why the note lives here rather than on the stored `UIMessage`: the work log
- * goes on showing what the user actually typed.
- */
-export function withRestoreNote(messages: ModelMessage[], note: string | undefined): ModelMessage[] {
-  if (note == null) return messages;
-  const index = messages.findLastIndex((message) => message.role === "user");
-  if (index < 0) return messages;
-  const message = messages[index]!;
-  const content =
-    typeof message.content === "string" ? `${message.content}\n\n${note}` : [...message.content, { type: "text" as const, text: note }];
-  const next = [...messages];
-  next[index] = { ...message, content } as ModelMessage;
-  return next;
-}
-
-const UNFINISHED_STATUSES: readonly ThreadStatus[] = ["running", "awaiting-approval", "awaiting-input"];
-
-/**
- * A thread left mid-turn on disk with no live run means the server died. Mark
- * it interrupted and close the tool parts its last assistant message left open,
- * so the client renders a finished turn instead of a spinner that never
- * resolves.
- *
- * `awaiting-approval` / `awaiting-input` are resting states waiting on the
- * human, and whether they survive depends on what is left of the turn. On a
- * *stateless* engine (`EngineFactory.statelessTurns`) the whole turn is in the
- * stored messages, so the thread is left untouched and the client's answer
- * still lands. On a stateful one it survives only if the previous process shut
- * down gracefully and froze it: its harness file then carries a `continueFrom`
- * naming a runtime that is still up, and the next turn attaches to it. Without
- * that the turn died with its process, and leaving the approval open would only
- * let the client answer something that is gone — it is closed like the rest.
- * A `running` thread is closed first and given a durable recovery intent, unless
- * its saved parts show it was already waiting for a human. Boot dispatch starts
- * a fresh prompt from that intent; it never executes the old tool calls.
- */
-export async function recoverInterruptedThreads(threads: ThreadStore, registry: EngineRegistry, log: Logger = silentLogger): Promise<void> {
-  const stateless = statelessEngines(registry);
-  const summaries = await threads.list();
-  for (const entry of summaries) {
-    // The thread file is authoritative: a crash can precede the index write.
-    const summary = await threads.get(entry.id);
-    if (summary == null) continue;
-    // A summary that was being written when the process went is not coming.
-    if (summary.compaction != null && summary.compaction.error == null) {
-      await threads
-        .update(summary.id, { compaction: { ...summary.compaction, error: "服务重启，压缩中断了，再压一次" } })
-        .catch((error) => log.warn(`标记线程 ${summary.id} 的压缩中断失败`, error));
-    }
-    if (entry.status !== summary.status) await threads.update(summary.id, { status: summary.status });
-    if (summary.status === "running" || (summary.status === "interrupted" && summary.restartRecovery != null)) {
-      const waiting = pendingHumanStatus(summary.messages);
-      if (waiting != null) {
-        await threads.update(summary.id, { status: waiting, restartRecovery: undefined });
-        summary.status = waiting;
-      }
-    }
-    const accepted = summary.queue?.filter((item) => item.accepted || item.delivering || item.promoting) ?? [];
-    if (accepted.length > 0 && !UNFINISHED_STATUSES.includes(summary.status)) {
-      const record = await threads.get(summary.id);
-      if (record != null) {
-        await threads
-          .update(summary.id, {
-            queue:
-              summary.status === "idle"
-                ? record.queue
-                    ?.filter((item) => item.claimed === true || item.accepted !== true)
-                    .map((item) => ({ ...item, accepted: false, claimed: false, delivering: false, promoting: false }))
-                : record.queue?.filter(item => !item.applied).map(item => ({ ...item, accepted: false, delivering: false, promoting: false })),
-          })
-          .catch((error) => log.warn(`恢复线程 ${summary.id} 的待处理引导失败`, error));
-      }
-    }
-    // Desktop shutdown saves the intent before aborting. A second crash in
-    // that window can leave the interrupted turn's tools and metadata open.
-    const recoverable = summary.status === "running" || (summary.status === "interrupted" && summary.restartRecovery != null);
-    if (!recoverable && !UNFINISHED_STATUSES.includes(summary.status)) continue;
-    if (!recoverable && stateless.has(summary.engine)) continue;
-    if (!recoverable && (await threads.loadHarnessState(summary.id).catch(() => undefined))?.continueFrom != null) {
-      log.info(`线程 ${summary.id} 的未完成轮次已挂起，等待续跑`);
-      continue;
-    }
-    const record = await threads.get(summary.id);
-    if (record == null) continue;
-    await threads
-      .update(summary.id, {
-        messages: withTurnEnd(
-          closePendingToolParts(
-            record.messages.map((message) => {
-              const metadata = message.metadata as ThreadMessageMetadata | undefined;
-              return metadata?.run?.stopReason === "running"
-                ? {
-                    ...message,
-                    metadata: { ...metadata, run: { ...metadata.run, stopReason: "unknown", endedAt: new Date().toISOString() } },
-                  }
-                : message;
-            }),
-            RESTART_PENDING_TOOL_TEXT,
-          ),
-          { status: "interrupted", reason: RESTART_INTERRUPT_TEXT },
-        ),
-        queue: record.queue
-          ?.filter(
-            (item) =>
-              !item.applied && !record.messages.some(
-                (message) =>
-                  message.id === item.id ||
-                  (item.mode !== "steer" && message.parts.some((part) => part.type === "data-steer" && (part as { id?: string }).id === item.id)),
-              ),
-          )
-          .map((item) => ({ ...item, accepted: false, delivering: false, promoting: false, claimed: false })),
-        status: "interrupted",
-        restartRecovery: recoverable && summary.archivedAt == null &&
-          summary.transition == null && summary.workspace?.reclaimed !== true && summary.outcome == null &&
-          record.messages.some(message => message.role === "user")
-          ? (record.restartRecovery ?? randomUUID()) : undefined,
-        error: summary.status === "interrupted" ? (record.error ?? RESTART_INTERRUPT_TEXT) : RESTART_INTERRUPT_TEXT,
-      })
-      .catch((error) => log.warn(`恢复线程 ${summary.id} 失败`, error));
-  }
-}
-
-/**
- * Close every tool part the history left hanging. Terminal parts are untouched,
- * so this is idempotent and does not care where the open turn sits — the
- * abandoning prompt is already appended after it by the time this runs.
- */
-export function closePendingToolParts(messages: readonly UIMessage[], errorText: string): UIMessage[] {
-  return messages.map((message) => (message.role === "assistant" ? closeOpenToolParts(message, errorText) : message));
-}
-
-function closeOpenToolParts(message: UIMessage, errorText: string): UIMessage {
-  return {
-    ...message,
-    parts: message.parts.map((part) => {
-      if (!isToolUIPart(part)) return part;
-      if (part.state === "output-available" || part.state === "output-error" || part.state === "output-denied") return part;
-      return toClosedToolPart(part, errorText);
-    }),
-  };
-}
-
-/**
- * The `output-error` rebuild of an open tool part. The union's `output-error`
- * variant forbids the fields the open states carry (`approval`, `output`), so
- * those are taken off before the rest is kept. Dropping `approval` is
- * deliberate: it also stops `convertToModelMessages` from emitting a stale
- * `tool-approval-response` the next engine session could not resolve. What
- * stays is what every state shares — above all a `dynamic-tool`'s `toolName`,
- * without which the client cannot even name the step.
- */
-function toClosedToolPart<T extends AnyToolUIPart>(part: T, errorText: string): T {
-  const { state: _state, input, output: _output, errorText: _errorText, approval: _approval, ...shared } = part;
-  return { ...shared, state: "output-error", input: input ?? {}, errorText } as unknown as T;
-}
-
-/**
- * A tool called with no arguments can come back from an engine with no `input`
- * at all. The SDK's reader stores the part that way, and its own validator then
- * rejects every later request carrying that history — the task can never take
- * another message. No input is an empty one. Only `input-streaming` may lack it.
- */
-export function withToolInputs(messages: UIMessage[]): UIMessage[] {
-  if (!messages.some(hasPartLackingInput)) return messages;
-  return messages.map((message) =>
-    hasPartLackingInput(message)
-      ? { ...message, parts: message.parts.map((part) => (lacksInput(part) ? { ...part, input: {} } : part)) }
-      : message,
-  );
-}
-
-// Also run on a request body before validation, so nothing here trusts its shape.
-const hasPartLackingInput = (message: UIMessage): boolean => Array.isArray(message?.parts) && message.parts.some(lacksInput);
-
-const lacksInput = (part: UIMessage["parts"][number]): boolean =>
-  typeof part?.type === "string" && isToolUIPart(part) && part.state !== "input-streaming" && part.input === undefined;
-
-/** The same repair on the way in, so a new turn never stores such a part. */
-function withChunkInput(chunk: UIMessageChunk): UIMessageChunk {
-  if ((chunk.type === "tool-input-available" || chunk.type === "tool-input-error") && chunk.input === undefined) {
-    return { ...chunk, input: {} };
-  }
-  return chunk;
-}
-
-/**
- * Where a history failed validation, as a short suffix for the error: which
- * message and which part. The SDK's own error dumps the entire history.
- */
-async function locateInvalid(messages: unknown): Promise<string> {
-  if (!Array.isArray(messages)) return "";
-  for (const [index, message] of (messages as unknown[]).entries()) {
-    if ((await safeValidateUIMessages({ messages: [message] })).success) continue;
-    const parts: unknown[] = Array.isArray((message as { parts?: unknown })?.parts) ? (message as { parts: unknown[] }).parts : [];
-    for (const part of parts) {
-      if ((await safeValidateUIMessages({ messages: [{ ...(message as object), parts: [part] }] })).success) continue;
-      const type = (part as { type?: unknown })?.type;
-      return `：第 ${index + 1} 条消息的 ${typeof type === "string" ? type : "未知"} 一步`;
-    }
-    return `：第 ${index + 1} 条消息`;
-  }
-  return "";
-}
-
-/**
- * Lift every half-streamed tool part out of a continuation seed. The message is
- * copied, never mutated — the stored history keeps the parts as they were until
- * the turn ends and decides what to do with them.
- */
-function dropStreamingToolParts(message: UIMessage): { message: UIMessage; dropped: DroppedToolPart[] } {
-  const dropped: DroppedToolPart[] = [];
-  const parts: UIMessage["parts"] = [];
-  for (const part of message.parts) {
-    if (isToolUIPart(part) && part.state === "input-streaming") dropped.push({ index: parts.length, part });
-    else parts.push(part);
-  }
-  return dropped.length === 0 ? { message, dropped } : { message: { ...message, parts }, dropped };
-}
-
-/**
- * Close what a finished turn left half-streamed: the calls whose input the
- * engine never finished sending, plus the ones dropped from the continuation
- * seed that it never re-issued (what a denied approval looks like). Anything the
- * continuation did re-issue is already in the message and is left alone.
- */
-function settleStreamingToolParts(message: UIMessage | undefined, dropped: readonly DroppedToolPart[] = []): UIMessage | undefined {
-  if (message == null) return message;
-  const parts = message.parts.map((part) =>
-    isToolUIPart(part) && part.state === "input-streaming" ? toClosedToolPart(part, UNEXECUTED_TOOL_TEXT) : part,
-  );
-  // Ascending by index, so each reinsertion restores the offset for the next.
-  for (const { index, part } of dropped) {
-    if (parts.some((existing) => isToolUIPart(existing) && existing.toolCallId === part.toolCallId)) continue;
-    parts.splice(Math.min(index, parts.length), 0, toClosedToolPart(part, UNEXECUTED_TOOL_TEXT));
-  }
-  return { ...message, parts };
 }

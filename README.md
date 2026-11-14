@@ -25,13 +25,13 @@ pnpm start        # build + 起 server（自带 web）+ 开浏览器 + 把当前
 - 默认端口 7412（`--port` / `VGENT_PORT`），数据在 `~/.vgent`（`--data-dir` / `VGENT_DATA_DIR`）。
 - 只起 server：`pnpm build && pnpm server`。改前端：`pnpm server` 加 `pnpm --filter @vgent/web dev`（Vite 把 `/api` 代理到 `VGENT_SERVER_URL`，缺省 `http://127.0.0.1:7412`）。
 - 桌面包：`pnpm desktop:build` 产出 `apps/desktop/src-tauri/target/release/bundle/macos/Vgent.app`；`pnpm desktop:install` 核对产物就是 main 上的提交和 build 号后替换 `/Applications/Vgent.app`；`pnpm desktop:dev` 是 `tauri dev`；`pnpm desktop:bump` 递增 `apps/desktop/build-number` 和 Tauri 版本号。详见 `apps/desktop/README.md`。
-- 终端入口（只给开发调试）：`node apps/cli/dist/index.js --engine claude-code --repo <path> --permission allow-reads`（先 `pnpm build`；`--engine` 只有 `claude-code` / `codex` / `vgent`）。
+- 终端入口（只给开发调试）：`node apps/cli/dist/index.js --engine claude-code --repo <path> --permission allow-reads`（先 `pnpm build`；`--engine` 只有 `claude-code` / `vgent`；Codex 走原生 app-server，只在桌面 app 和 `pnpm start` 起的 server 里）。
 
 ## 测试
 
 ```bash
 pnpm build && pnpm test                             # tsc -b 加全量 vitest，真机冒烟默认跳过
-VGENT_SMOKE=1 pnpm --filter @vgent/engines test     # 真跑 Claude Code / Codex / OpenCode 引擎（用本机登录）
+VGENT_SMOKE=1 pnpm --filter @vgent/engines test     # 真跑 Claude Code / OpenCode 引擎（用本机登录）
 VGENT_SMOKE=1 pnpm --filter @vgent/providers test   # 真跑 Codex 订阅 provider
 pnpm --filter @vgent/desktop prepare:resources      # 桌面壳的 Rust 测试要先有内置 Node 和资源目录
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --include-ignored
@@ -49,7 +49,7 @@ apps/desktop           Tauri 2 桌面壳（仅 macOS）
 apps/cli               终端入口（runAgentTUI，只连本地引擎）
 packages/server        Hono 服务：引擎注册、运行管理、持久化、worktree / 收口、远程访问、账号、Computer Use
 packages/engine        自研引擎：ToolLoopAgent + 权限 / 子代理 / MCP / skills / 记忆
-packages/engines       Claude Code / Codex / OpenCode 的 harness 适配（server 里的 Codex 走原生 app-server，不走这里的 harness 版）
+packages/engines       Claude Code / OpenCode 的 harness 适配；Codex 走原生 app-server（在 packages/server），这里只留它的目录和提供商环境
 packages/providers     模型接入：提供商配置、models.dev 目录、Codex 订阅凭据
 packages/tools         内建工具（read / write / edit / bash / grep / glob）
 packages/sandbox-local 本地 sandbox（命令跑在宿主机）

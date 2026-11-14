@@ -1,11 +1,11 @@
 # Vgent
 
-终端 coding agent 的壳，引擎可插拔：Claude Code、OpenCode（AI SDK 官方 harness 适配器）、Codex（server 里走原生 `codex app-server`，`packages/engines` 里另留一份 harness 版给 CLI）、自研引擎（裸 `ToolLoopAgent`，不是 `HarnessV1` 适配器）和试用中的 Pi Durable（`@earendil-works/pi-durable`，建在 pi-ai 上，不经 AI SDK；2026-11-14 接入当候选，不是默认）。**先读 `docs/product.md`（做什么、每个功能落在任务生命周期哪一步；落不上的不做），再读 `docs/architecture.md`（怎么实现）。**
+终端 coding agent 的壳，引擎可插拔：Claude Code、OpenCode（AI SDK 官方 harness 适配器）、Codex（原生 `codex app-server`，只在 server 里，不经 harness；harness 版 2026-11-14 删除）、自研引擎（裸 `ToolLoopAgent`，不是 `HarnessV1` 适配器）和试用中的 Pi Durable（`@earendil-works/pi-durable`，建在 pi-ai 上，不经 AI SDK；2026-11-14 接入当候选，不是默认）。**先读 `docs/product.md`（做什么、每个功能落在任务生命周期哪一步；落不上的不做），再读 `docs/architecture.md`（怎么实现）。**
 
 ## 用词
 
 - **引擎**：Claude Code、Codex、OpenCode、Vgent、Pi Durable 这一层运行时。界面、文档和自有代码都叫引擎（Engine）。
-- **harness**：只指 AI SDK 的 harness 适配器（`@ai-sdk/harness*`、`HarnessAgent`、`HarnessV1`），Claude Code 和 OpenCode 经它接入；Codex 只有 CLI 那份走它。
+- **harness**：只指 AI SDK 的 harness 适配器（`@ai-sdk/harness*`、`HarnessAgent`、`HarnessV1`），Claude Code 和 OpenCode 经它接入；Codex 不经它。
 - **模型**、**提供商**（模型的接入渠道）、**agent / 子代理**（执行任务的实例）各说各的，不拿来指引擎。
 
 ## AI SDK
@@ -31,9 +31,9 @@ curl -sL -o docs/ai-sdk/llms.txt https://ai-sdk.dev/llms.txt
 ```bash
 pnpm start                                          # build + 起 server（自带 web）+ 开浏览器 + 注册当前仓库
 pnpm build && pnpm test                             # 全量，冒烟默认跳过
-VGENT_SMOKE=1 pnpm --filter @vgent/engines test     # 真跑 Claude Code / Codex / OpenCode 引擎（用本机登录）
+VGENT_SMOKE=1 pnpm --filter @vgent/engines test     # 真跑 Claude Code / OpenCode 引擎（用本机登录）
 VGENT_SMOKE=1 pnpm --filter @vgent/providers test   # 真跑 Codex 订阅 provider
-node apps/cli/dist/index.js --engine claude-code --repo <path> --permission allow-reads
+node apps/cli/dist/index.js --engine claude-code --repo <path> --permission allow-reads   # 终端入口，只有 claude-code / vgent；Codex 用桌面 app
 ```
 
 ## 交付

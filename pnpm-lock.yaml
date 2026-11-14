@@ -174,9 +174,6 @@ importers:
       '@ai-sdk/harness-claude-code':
         specifier: 1.0.125
         version: 1.0.125(patch_hash=42c9dc2045ca88b06c710a961a77d4afeaf36c9b72b8f5cdeb0bba757b88e62a)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
-      '@ai-sdk/harness-codex':
-        specifier: 1.0.123
-        version: 1.0.123(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
       '@ai-sdk/harness-opencode':
         specifier: 1.0.123
         version: 1.0.123(patch_hash=ca9fd92b3db9ec8831eea7bec3da04089a73915a5b4246d7b9c03bdb25bc83d8)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -399,12 +396,6 @@ packages:
 
   '@ai-sdk/harness-claude-code@1.0.125':
     resolution: {integrity: sha512-+gcSImhlCFmmaJ+QirpvMpjRPKkZ6Q82sAzv7rwxeo6n1NQBwBy7DEk93bRYYk+YCFy50255pLVlWyGRvr1iYA==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/harness-codex@1.0.123':
-    resolution: {integrity: sha512-VBbCI4XwcmstSSIarfYbzCjKDAe5Wo8F59g81p0z9CBOTXvazVBiBG/NHuI2hNE7kWyaLMjkl3FwaLrDoYv6zQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -4149,16 +4140,6 @@ snapshots:
       zod: 4.6.7
 
   '@ai-sdk/harness-claude-code@1.0.125(patch_hash=42c9dc2045ca88b06c710a961a77d4afeaf36c9b72b8f5cdeb0bba757b88e62a)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
-    dependencies:
-      '@ai-sdk/harness': 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
-
-  '@ai-sdk/harness-codex@1.0.123(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/harness': 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)

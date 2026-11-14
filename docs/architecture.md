@@ -16,7 +16,7 @@ App 包含 Rust/Tauri 可执行文件、初始化页和不压缩的完整工作�
 
 每个版本第一次启动时，Rust 在后台线程用 APFS `clonefile` 把包内工作台克隆到 `<dataDir>/desktop-runtime/build-<指纹>`，之后的启动复用：一次系统调用，与 App 共享磁盘块，不阻塞窗口。指纹取自 App 签名封存的资源清单（任何资源变化都会改变它）和 `runtime.json`；副本先在临时名下完成，再改名发布，所以同名目录必然完整。运行中的进程只通过这份副本解析路径，覆盖安装 Vgent.app 不会让旧实例懒加载到新包的模块、Codex 清单或 pnpm。macOS 对每个新的可执行文件在第一次运行时检查一次并按文件记住结果（Node 约 1.4 秒；同样字节的新克隆也要重新检查），所以副本里的 `node` 硬链接到 `desktop-runtime/node-<nodeKey>`。`nodeKey` 由官方 Node 包摘要、签名身份、签名选项和 entitlements 算出，与签名时间无关；Node 相同的版本共用这一个文件。服务取得数据目录锁、握手完成后删除其它版本的副本和 Node（含旧版解压缓存），每项先改名再删，中途中断也不会留下顶着有效名字的残缺目录。数据目录不能克隆时直接从应用包运行，只失去与后续覆盖安装的隔离。状态查询与重试命令仅授权本地初始化页面；HTTP 工作台沿用原有 capability，不获得这些 IPC。
 
-服务端首次使用原生 Codex 时按 `server/codex-runtime.json` 将签名的 vendor tree 安装到 `<dataDir>/native-codex/<sha256>`。同一进程并发请求共享安装，失败清理临时目录并允许重试，完整缓存离线复用；启动 native binary 保留进程组退出清理。源码与 CLI 使用 npm 依赖的原有路径。新旧环境按摘要隔离，不替换运行中的旧版本；旧缓存暂不自动删除。
+服务端首次使用原生 Codex 时按 `server/codex-runtime.json` 将签名的 vendor tree 安装到 `<dataDir>/native-codex/<sha256>`。同一进程并发请求共享安装，失败清理临时目录并允许重试，完整缓存离线复用；启动 native binary 保留进程组退出清理。源码运行使用 server 的 npm 依赖 `@openai/codex`（终端入口当时另有一份 harness 版，2026-11-14 删除）。新旧环境按摘要隔离，不替换运行中的旧版本；旧缓存暂不自动删除。
 
 ### 下载与更新（2026-10-08）
 
@@ -39,7 +39,7 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 
 **0. 主线只有三条边界清楚的路。** Claude Code 原生、Codex 原生、自研引擎（API key / Gateway / Codex 订阅）。每条路里循环、工具、模型属于同一方，不做跨方混搭。
 
-**1. 壳只认 AI SDK 的 `Agent` 接口。** `ToolLoopAgent` 直接实现它；Claude Code / OpenCode 走官方 `HarnessV1` 适配器 + `HarnessAgent`，用官方文档那 20 行 session 闭包包成 `Agent`（Codex 后来在 server 里改走原生 `codex app-server`，harness 版只留给 CLI）。自研引擎就是一个裸 `ToolLoopAgent`，**不包成 HarnessV1**。freecode 的 `tool-loop-adapter.ts` 为了对齐 harness 契约自己重写了整个循环，绕开了 SDK 的审批、prepareStep、子代理，是反面教材。
+**1. 壳只认 AI SDK 的 `Agent` 接口。** `ToolLoopAgent` 直接实现它；Claude Code / OpenCode 走官方 `HarnessV1` 适配器 + `HarnessAgent`，用官方文档那 20 行 session 闭包包成 `Agent`（Codex 后来改走原生 `codex app-server`，不经 harness；只留给 CLI 的 harness 版 2026-11-14 删除）。自研引擎就是一个裸 `ToolLoopAgent`，**不包成 HarnessV1**。freecode 的 `tool-loop-adapter.ts` 为了对齐 harness 契约自己重写了整个循环，绕开了 SDK 的审批、prepareStep、子代理，是反面教材。
 
 **2. UI 分三层，SDK 只给下两层。** 状态和协议层用 `@ai-sdk/react` 的 `useChat` / `Chat` / `DefaultChatTransport`；组件层用 AI Elements（官方 shadcn 式源码分发，React + Tailwind）；应用层（布局、侧栏、项目任务、设置、diff、切引擎、审批组织）自己写。终端用 `@ai-sdk/tui` 的 `runAgentTUI`，不改。
 
@@ -47,7 +47,7 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 
 ## 引擎层
 
-### 本地 sandbox（套壳 Claude Code / Codex 的前提）
+### 本地 sandbox（套壳 Claude Code / OpenCode 的前提）
 
 `HarnessAgent` 要求 `HarnessV1SandboxProvider`。官方只有 Vercel 云端和内存虚拟盘。**直接搬 freecode 的 `server/harness/local-sandbox.ts`**（296 行，进程组 SIGTERM→SIGKILL 升级、abort 全链路、输出字节上限、环境变量白名单），改中文错误文案，补一个 `HarnessV1SandboxProvider` 外壳。它不是安全边界，安全靠 `permissionMode` + `toolApproval`。换成 `createVercelSandbox` 就是云端模式，壳不改。
 
@@ -236,7 +236,7 @@ Cursor 3 Agents Window 式具体指：
 
 ## 终端 `@vgent/cli`
 
-`runAgentTUI` 原样：本地 `Agent` 直接传 `agent`；连远程 server 传 `DefaultChatTransport`。用途是开发调试和无头环境，不承担产品体验。
+`runAgentTUI` 原样：本地 `Agent` 直接传 `agent`；连远程 server 传 `DefaultChatTransport`。用途是开发调试和无头环境，不承担产品体验。引擎只有 Claude Code 和自研引擎：Codex 走原生 app-server，没有可以交给 TUI 的 `Agent`，`--engine codex` 报错并指向桌面 app（2026-11-14）。
 
 ## 仓库结构（pnpm monorepo）
 
@@ -246,7 +246,7 @@ packages/
   tools/           内建工具执行体，基于 Experimental_SandboxSession
   engine/          自研引擎：ToolLoopAgent + 工具 + 权限 + 子代理，本身是 Agent
   providers/       模型接入：Codex 订阅 provider（opt-in）+ API key / Gateway 工厂
-  engines/         三种引擎统一注册为 Agent（HarnessAgent 闭包、ToolLoopAgent）
+  engines/         Claude Code / OpenCode 的 harness 适配（HarnessAgent 闭包成 Agent）；原生 Codex 用的目录和提供商环境
   server/          Hono 服务：chat stream、状态 SSE、持久化、worktree
 apps/
   web/             Vite + React + useChat + AI Elements
@@ -482,6 +482,7 @@ docs/
 - 验过：2026-10-01 在隔离目录用真实 pnpm 和 Codex 包跑通 0.159.0 → 0.159.2 → 0.159.3 → 回退到 0.159.0，CLI 的版本检查通过，中间未运行模型任务。单测覆盖手动和自动连续升级、安装前后失败、替换前/两次 rename 之间/替换后中断恢复、迟到的运行结果和成功后的新回退基线。新版 SDK 与 bridge 的真实模型回合兼容性仍由运行时验证；Claude Code 的安装使用假 pnpm 测试。
 - **build 70 当天就出的事故**（2026-09-20）：用户装上后两个引擎的安装目录都成了半截——新版已下进 `.pnpm`，顶层包链接被拆掉，`package.json` 没改完，状态文件里没有任何失败记录，界面显示「还没安装」。说明升级进程是中途没了的（多半是下载途中 app 被退出），而第一版完全没考虑这一点；桌面壳又不留 server 日志，事后查不到原因。修法：动手前先在状态文件里记 `upgrading`（含 pid），下次启动或任何操作前发现写它的进程已经不在，就把备份放回去按 lockfile 重装（走本地 store，不用联网），不把目标版本记为 bad；同一版本被打断两次后自动升级不再碰它，手动仍可；所有事件连同 pnpm 的输出追加到 `<harness dir>/.vgent-runtime.log`；状态文件的读改写按引擎串行并且每次重读，避免「检查更新」把过期的 `upgrading` 写回去；一次成功的检查只清「检查失败」的报错，不清回退 / 修复的说明；界面区分「正在安装」「安装不完整」「还没安装」。
 - 顺带：输入框发送后保持焦点（点发送键、`/` 命令清空草稿、从空状态进任务都一样）。
+- **Codex 不再归这里管**（2026-11-14）。这一节里 Codex 的部分说的是 harness 版：适配器装在 `~/.vgent/harness/codex/.harness-bootstrap/codex/` 的 `@openai/codex-sdk`。原生 Codex 从不读这个目录，随 harness 版一起从 `harness-runtime.ts` 删掉，见文末「2026-11-14：删除 Codex 的 harness 版」。现在这里只管 Claude Code 和 OpenCode。
 
 ### 明确未做
 
@@ -795,6 +796,17 @@ Codex 原生 `commandExecution.commandActions` 从适配器保留到工具输入
 
 `CodexAppServer` 先区分带 method 的服务端请求，再匹配客户端请求的响应，支持字符串及数字请求 ID。主代理和原生子代理的命令、文件、额外权限请求转成 v7 `tool-approval-request`，关闭当前 UI 流并复用 RunManager 的 parked runner；回答通过原请求 ID 返回 `accept` / `decline`，额外权限仅授予请求的范围、有效期为当前回合。并行审批及暂停期间的事件缓冲到后续流，同一命令的多个审批回调使用独立卡片。拒绝落为 `output-denied`；停止销毁进程，重启按有状态引擎恢复为中断，不重放审批。未接入的原生请求明确返回协议错误。
 
-原生命令和编辑工具统一为 `bash` / `edit`，复用全局命令级 allowlist，避免「一直允许」意外放行整个 shell。审批卡展示原因、完整命令和 cwd，文件补丁逐文件展开。CLI 的旧 harness 路径仍只有 allow-all，以上取代早期服务端「Codex 从不 park」的记录。
+原生命令和编辑工具统一为 `bash` / `edit`，复用全局命令级 allowlist，避免「一直允许」意外放行整个 shell。审批卡展示原因、完整命令和 cwd，文件补丁逐文件展开。CLI 的旧 harness 路径仍只有 allow-all（该路径 2026-11-14 删除），以上取代早期服务端「Codex 从不 park」的记录。
 
 验证：真实随包 Codex 连接本地模拟 Responses 服务，实际写临时文件，覆盖命令/补丁的批准与拒绝、自动改文件、目录外补丁仍需审批及全自动；协议测试覆盖请求 ID 冲突、分片消息，适配器测试覆盖 v7 消息往返、并行审批、allowlist 和等待时进程退出。未调用付费模型。
+
+## 2026-11-14：删除 Codex 的 harness 版
+
+Codex 只剩一条路：`packages/server` 里的原生 `codex app-server`（`engines/codex.ts`、`codex-native.ts`、`codex-app-server.ts`、`native-codex-runtime.ts`）。经 `@ai-sdk/harness-codex` 的 `createCodexEngine` 在 server 改走原生之后只剩终端入口和一个冒烟测试在用，这次连同依赖一起删除。
+
+- **`packages/engines`**：`codex.ts` 改名 `codex-environment.ts`，只留 server 在用的 `DEFAULT_CODEX_DATA_DIR`、`prepareCodexHome`、`codexProviderEnv`、`CodexAuthEnvironment`。`harnessBootstrapRecipe` 只认 Claude Code 和 OpenCode。`@ai-sdk/harness-codex` 从依赖、lockfile 和桌面打包的依赖检查（`prepare-desktop.mjs`）里去掉。
+- **引擎运行时去掉 Codex 一项**（`harness-runtime.ts`）。那一项管的是适配器装在 `~/.vgent/harness/codex/.harness-bootstrap/codex/` 的 `@openai/codex-sdk`。原生 Codex 不读这个目录：桌面包用 `native-codex-runtime.ts` 按清单下载的那份，源码运行用 server 依赖的 `@openai/codex`，两者都随应用固定版本。留着它，自动升级每 6 小时去 npm 查一次它的版本，装过 harness 版的机器上还会接着给这个没人用的目录装新版，原生 Codex 回合的成败也会被拿去验证或回退那份安装，源码运行的设置页多出一行装了也用不上的 Codex。现在 `HARNESS_ENGINE_IDS` 是 `claude-code` / `opencode`，`/api/runtimes/codex/{install,upgrade,rollback}` 返回 404，`/api/runtimes/native-codex` 不变。
+- **设置页「运行组件」**：桌面包里 Codex 仍是原生那一行；源码运行时没有 Codex 行，它的版本就是 `packages/server/package.json` 里钉的那个。
+- **终端入口**：`--engine` 只有 `claude-code` / `vgent`；`--engine codex` 报错退出，提示去桌面 app。
+- **留着的**：`~/.vgent/harness/codex/` 仍是原生 Codex 私有 `CODEX_HOME`（`codex-home/`）所在。旧任务的 `threads/<id>.harness.json` 里 harness 版留下的 `resumeFrom.data.threadId` 仍由 `codexThreadIdOf` 读出来，用 `thread/resume` 接上原来的 Codex 线程，有测试。用户磁盘上旧的 `.harness-bootstrap/codex/` 和 `.vgent-runtime.json` 不再有代码读写，也没有清理。
+- 上文「当前状态」「阶段三进度」和「引擎运行时」里关于 `createCodexEngine`、harness-codex、Codex SDK 升级的记录是当时的事实，保留不改。

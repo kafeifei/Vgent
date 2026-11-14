@@ -7,8 +7,9 @@ import type { FileUIPart, UIMessage } from "ai";
  * in the stored user message as ordinary `file` parts (a `data:` URL), which is
  * what lets the log draw them; what each *engine* gets out of them differs:
  *
- *   · Claude Code and Codex take text only — both harness adapters throw on any
- *     other user part — so the file is written under the data dir and the part
+ *   · Claude Code and Codex take text only — the harness adapter throws on any
+ *     other user part, the Codex runner sends the turn's text alone — so the
+ *     file is written under the data dir and the part
  *     becomes a line naming that path. The CLIs read it with their own tools
  *     (both can look at images).
  *   · The in-house engine talks to the model directly, so an image or a PDF

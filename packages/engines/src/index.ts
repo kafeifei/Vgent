@@ -13,15 +13,9 @@ export {
   type ClaudeCodeEngine,
   type ClaudeCodeEngineOptions,
 } from "./claude-code.js";
-export {
-  codexProviderEnv,
-  createCodexEngine,
-  DEFAULT_CODEX_DATA_DIR,
-  prepareCodexHome,
-  type CodexAuthEnvironment,
-  type CodexEngine,
-  type CodexEngineOptions,
-} from "./codex.js";
+// Codex is not an engine of this package: the server runs it on the native
+// `codex app-server`. These are what that runner starts it with.
+export { codexProviderEnv, DEFAULT_CODEX_DATA_DIR, prepareCodexHome, type CodexAuthEnvironment } from "./codex-environment.js";
 export {
   createOpenCodeEngine,
   DEFAULT_OPENCODE_DATA_DIR,

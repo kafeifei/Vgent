@@ -31,7 +31,7 @@ export interface EngineCapabilities {
   steer: boolean;
   /**
    * Can be pointed at a provider from the settings page (its own endpoint and
-   * key). Codex cannot: its harness only ever runs on the machine's Codex login.
+   * key).
    */
   customProviders: boolean;
 }

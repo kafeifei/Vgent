@@ -4,7 +4,7 @@ import { renameSync } from "node:fs";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { DEFAULT_CLAUDE_CODE_DATA_DIR, DEFAULT_CODEX_DATA_DIR, DEFAULT_OPENCODE_DATA_DIR } from "@vgent/engines";
+import { DEFAULT_CLAUDE_CODE_DATA_DIR, DEFAULT_OPENCODE_DATA_DIR } from "@vgent/engines";
 import { ConflictError, VgentServerError } from "./errors.js";
 import { writeJsonAtomic } from "./store/atomic-file.js";
 import type { Logger } from "./types.js";
@@ -15,8 +15,8 @@ import { silentLogger } from "./types.js";
  * current.
  *
  * Three layers sit under a harness engine: the AI SDK adapter
- * (`@ai-sdk/harness-claude-code` / `-codex`, shipped inside this app), the
- * vendor's SDK it drives (`@anthropic-ai/claude-agent-sdk` / `@openai/codex-sdk`)
+ * (`@ai-sdk/harness-claude-code` / `-opencode`, shipped inside this app), the
+ * vendor's SDK it drives (`@anthropic-ai/claude-agent-sdk` / `@opencode-ai/sdk`)
  * and the vendor's CLI. The adapter installs the last two into
  * `<harness dir>/.harness-bootstrap/<id>/` from a lockfile it carries, and it
  * pins them hard: adapter releases keep shipping the same pair for weeks while
@@ -57,8 +57,11 @@ import { silentLogger } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
-/** The engines that run a vendor CLI this module installs and upgrades. */
-export const HARNESS_ENGINE_IDS = ["claude-code", "codex", "opencode"] as const;
+/**
+ * The engines that run a vendor CLI this module installs and upgrades. Codex
+ * is not one: it runs natively, on the Codex the app pins (`native-codex-runtime.ts`).
+ */
+export const HARNESS_ENGINE_IDS = ["claude-code", "opencode"] as const;
 export type HarnessEngineId = (typeof HARNESS_ENGINE_IDS)[number];
 export const isHarnessEngineId = (value: string): value is HarnessEngineId => (HARNESS_ENGINE_IDS as readonly string[]).includes(value);
 
@@ -142,31 +145,6 @@ const SPECS: readonly RuntimeSpec[] = [
       if (cli == null || cli === "") throw new Error("最新的 Claude Agent SDK 没有声明配套的 Claude Code 版本");
       return { "@anthropic-ai/claude-code": cli, "@anthropic-ai/claude-agent-sdk": versionOf(sdk, "Claude Agent SDK") };
     },
-  },
-  {
-    engine: "codex",
-    label: "Codex",
-    dataDir: DEFAULT_CODEX_DATA_DIR,
-    bootstrapDir: join(".harness-bootstrap", "codex"),
-    // The SDK depends on the CLI at exactly its own version, so one number covers both.
-    primary: "@openai/codex-sdk",
-    packages: ["@openai/codex-sdk"],
-    // The CLI is the SDK's own dependency, so pnpm links no `.bin/codex` at the
-    // top. In pnpm's layout a package's dependencies sit next to its real
-    // directory, which is where the SDK itself finds the CLI.
-    versionCommand: [
-      process.execPath,
-      "-e",
-      [
-        'const { realpathSync } = require("node:fs");',
-        'const { join } = require("node:path");',
-        'const cli = join(realpathSync("node_modules/@openai/codex-sdk"), "..", "codex", "bin", "codex.js");',
-        'process.stdout.write(require("node:child_process").execFileSync(process.execPath, [cli, "--version"], { encoding: "utf8" }));',
-      ].join(" "),
-    ],
-    resolveLatest: async (fetchJson) => ({
-      "@openai/codex-sdk": versionOf(await fetchJson(`${REGISTRY}/@openai/codex-sdk/latest`), "Codex SDK"),
-    }),
   },
   {
     engine: "opencode",
@@ -446,7 +424,7 @@ export function createHarnessRuntime(options: HarnessRuntimeOptions): HarnessRun
   const copyProjectFiles = async (from: string, to: string): Promise<void> => {
     await mkdir(to, { recursive: true });
     for (const name of PROJECT_FILES) {
-      // Codex's recipe has no workspace file; a missing one is not an error.
+      // A project need not have all three; a missing one is not an error.
       await copyFile(join(from, name), join(to, name)).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
         return rm(join(to, name), { force: true });

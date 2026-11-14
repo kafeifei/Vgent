@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexNotification, CodexRequest } from "./codex-app-server.js";
 import type { EngineContext } from "./registry.js";
-import { createNativeCodexRunner } from "./codex-native.js";
+import { codexThreadIdOf, createNativeCodexRunner } from "./codex-native.js";
 import { convertToModelMessages, readUIMessageStream, toUIMessageStream, type ModelMessage, type UIMessage } from "ai";
 
 const protocol = vi.hoisted(() => ({
@@ -32,6 +32,26 @@ vi.mock("./codex-app-server.js", () => ({
     async close() { protocol.close(); }
   },
 }));
+
+describe("the Codex thread a task continues on", () => {
+  // Tasks started on the removed harness engine still carry its resume payload on disk.
+  const stored = (harnessState: unknown) => ({ harnessState }) as unknown as EngineContext;
+  const legacy = { version: 1, sessionId: "session", resumeFrom: { harnessId: "codex", data: { threadId: "harness-thread" } } };
+
+  it("is read from a harness session's resume payload until the native runner has saved its own", () => {
+    expect(codexThreadIdOf(stored(legacy))).toBe("harness-thread");
+    expect(codexThreadIdOf(stored({ ...legacy, codexThreadId: "native-thread" }))).toBe("native-thread");
+    expect(codexThreadIdOf(stored(undefined))).toBeUndefined();
+  });
+
+  it("resumes that thread instead of starting a new one", async () => {
+    const context = { project: { repoPath: "/fixture" }, thread: { id: "fixture" }, saveHarnessState: vi.fn(), harnessState: legacy } as unknown as EngineContext;
+    const runner = await createNativeCodexRunner(context, { model: "gpt-6-astra" });
+    expect(protocol.request).toHaveBeenCalledWith("thread/resume", expect.objectContaining({ threadId: "harness-thread" }));
+    expect(protocol.request).not.toHaveBeenCalledWith("thread/start", expect.anything());
+    await runner.destroy();
+  });
+});
 
 describe("native speed configuration", () => {
   const context = () => ({ project: { repoPath: "/fixture" }, thread: { id: "fixture" }, saveHarnessState: vi.fn() }) as unknown as EngineContext;

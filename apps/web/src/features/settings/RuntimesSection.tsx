@@ -23,7 +23,8 @@ export function runtimeSummary(runtime: HarnessRuntimeStatus): string {
  * 引擎运行时: the Claude Code and OpenCode CLIs the harness engines really run.
  * They are installed per user under `~/.vgent/harness`, pinned by the AI SDK
  * adapters well behind the vendors' releases — so this is where they are moved
- * forward, by hand or (the default) on their own.
+ * forward, by hand or (the default) on their own. Codex is not one of them:
+ * the desktop app downloads the version it pins, shown in a row of its own.
  */
 export function RuntimesSection({
   client,
@@ -152,7 +153,7 @@ export function RuntimesSection({
         </SettingsRow>
       )}
 
-      {(runtimes ?? []).filter(runtime => !(native?.available && runtime.engine === "codex")).map((runtime) => {
+      {(runtimes ?? []).map((runtime) => {
         const action = pending?.engine === runtime.engine ? pending.action : undefined;
         return (
           <SettingsRow

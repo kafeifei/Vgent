@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { prepareCodexHome } from "./codex.js";
+import { prepareCodexHome } from "./codex-environment.js";
 
 let root: string;
 let userHome: string;

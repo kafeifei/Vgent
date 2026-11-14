@@ -5,9 +5,10 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runAgentTUI } from "@ai-sdk/tui";
 import { connectMcpServers, createVgentEngine, loadSkillsIndex, parseMcpServers } from "@vgent/engine";
-import { createClaudeCodeEngine, createCodexEngine, type TUIAgent } from "@vgent/engines";
+import { createClaudeCodeEngine, type TUIAgent } from "@vgent/engines";
 
-const ENGINES = ["claude-code", "codex", "vgent"] as const;
+/** The engines this entry runs, each an AI SDK `Agent` in this process. */
+const ENGINES = ["claude-code", "vgent"] as const;
 const PERMISSION_MODES = ["allow-reads", "allow-edits", "allow-all"] as const;
 
 const USAGE = `Usage: vgent --engine ${ENGINES.join("|")} [--repo <path>] [--permission ${PERMISSION_MODES.join("|")}]
@@ -17,11 +18,19 @@ const USAGE = `Usage: vgent --engine ${ENGINES.join("|")} [--repo <path>] [--per
 gateway "provider/model" spec, or "codex-subscription:<modelId>" to use this
 machine's Codex CLI login. --session is a JSONL file the turn's messages are
 appended to. --mcp is a JSON file holding an array of MCP server configs
-({ name, command, args?, env? } or { name, url, transport? }).`;
+({ name, command, args?, env? } or { name, url, transport? }).
+
+The Codex engine is not available here: use the Vgent desktop app for Codex tasks.`;
+
+/**
+ * Codex is driven over the native `codex app-server` protocol, and only the
+ * Vgent server speaks it; there is no `Agent` for this entry to hand the TUI.
+ */
+const CODEX_UNAVAILABLE = `--engine codex is not available in the CLI: Codex runs in the Vgent desktop app.
+Open Vgent.app and pick a Codex model there, or use --engine ${ENGINES.join(" or --engine ")} here.`;
 
 const TITLES: Record<(typeof ENGINES)[number], string> = {
   "claude-code": "Vgent · Claude Code",
-  codex: "Vgent · Codex",
   vgent: "Vgent",
 };
 
@@ -50,11 +59,13 @@ if (values.help) {
   process.exit(0);
 }
 
+if (values.engine === "codex") {
+  console.error(CODEX_UNAVAILABLE);
+  process.exit(2);
+}
+
 const engineName = pick("engine", values.engine, ENGINES, "claude-code");
-// Codex has no built-in tool approval, so its only supported mode is
-// `allow-all`; `createCodexEngine` already throws a clear error if an
-// explicit `--permission` picks anything else.
-const permissionMode = pick("permission", values.permission, PERMISSION_MODES, engineName === "codex" ? "allow-all" : "allow-edits");
+const permissionMode = pick("permission", values.permission, PERMISSION_MODES, "allow-edits");
 const repoPath = resolve(values.repo ?? process.cwd());
 
 if (engineName !== "vgent" && (values.model != null || values.session != null || values.mcp != null)) {
@@ -66,8 +77,6 @@ const skillDirs = [join(repoPath, ".claude", "skills"), join(homedir(), ".vgent"
 
 async function createEngine(): Promise<{ agent: TUIAgent; dispose(): Promise<void> }> {
   switch (engineName) {
-    case "codex":
-      return createCodexEngine({ repoPath, permissionMode });
     case "vgent": {
       if (values.model == null) {
         throw new Error('--engine vgent requires --model: a gateway "provider/model" spec or "codex-subscription:<modelId>".');
@@ -93,7 +102,7 @@ async function createEngine(): Promise<{ agent: TUIAgent; dispose(): Promise<voi
         },
       };
     }
-    default:
+    case "claude-code":
       return createClaudeCodeEngine({ repoPath, permissionMode });
   }
 }

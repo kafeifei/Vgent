@@ -1,4 +1,4 @@
-import { codexProviderEnv, type CodexEngineOptions } from "@vgent/engines";
+import { codexProviderEnv } from "@vgent/engines";
 import { engineOptionsOf, type EngineOptions } from "../engine-options.js";
 import { describeSubscriptionAuth, splitProviderModelSpec, type ProviderConfig } from "@vgent/providers";
 import { BadRequestError, EngineUnavailableError } from "../errors.js";
@@ -69,15 +69,9 @@ export function codexCopilotRoute(route: CopilotRoute) {
  * catalog can list others (a model row may offer `none`, say), so a level the
  * CLI would reject is dropped rather than passed on.
  */
-const CODEX_EFFORTS: ReadonlyArray<NonNullable<CodexEngineOptions["reasoningEffort"]>> = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-function asCodexEffort(level: string | undefined): CodexEngineOptions["reasoningEffort"] | undefined {
+function asCodexEffort(level: string | undefined): (typeof CODEX_EFFORTS)[number] | undefined {
   return CODEX_EFFORTS.find((effort) => effort === level);
 }
 

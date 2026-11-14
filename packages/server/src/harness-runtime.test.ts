@@ -56,7 +56,7 @@ async function fixture(options: { busy?: boolean; brokenVersion?: string; broken
   let latest = "278";
   const runtime: HarnessRuntime = createHarnessRuntime({
     isBusy: async () => busy,
-    dataDirs: { "claude-code": root, codex: join(root, "no-codex"), opencode: join(root, "no-opencode") },
+    dataDirs: { "claude-code": root, opencode: join(root, "no-opencode") },
     now: () => new Date("2026-09-20T00:00:00.000Z"),
     ...(options.recipe != null ? { bootstrapRecipe: async (engine) => (engine === "claude-code" ? options.recipe?.() : undefined) } : {}),
     fetchJson: async (url) => {
@@ -114,7 +114,7 @@ describe("the adapters' own recipes", () => {
   // in the bootstrap directory, and the runtime pinned in its package.json.
   it.each([
     ["claude-code", [CLI, SDK]],
-    ["codex", ["@openai/codex-sdk"]],
+    ["opencode", ["opencode-ai", "@opencode-ai/sdk"]],
   ] as const)("%s lays its recipe out as expected", async (engine, pinned) => {
     const recipe = (await harnessBootstrapRecipe(engine))!;
     expect(recipe.bootstrapDir).toBe(`.harness-bootstrap/${engine}`);
@@ -128,10 +128,12 @@ describe("the adapters' own recipes", () => {
 describe("createHarnessRuntime", () => {
   it("reports what is installed, and an engine that was never used as not installed", async () => {
     const { runtime } = await fixture();
-    const [claude, codex] = await runtime.check();
+    const [claude, openCode, ...others] = await runtime.check();
     expect(claude).toMatchObject({ installed: "2.1.245", latest: "2.1.278", updateAvailable: true, unverified: false, busy: false });
-    expect(codex).toMatchObject({ engine: "codex", latest: "0.155.1", updateAvailable: false });
-    expect(codex?.installed).toBeUndefined();
+    expect(openCode).toMatchObject({ engine: "opencode", latest: "0.155.1", updateAvailable: false });
+    expect(openCode?.installed).toBeUndefined();
+    // Codex runs natively on the version the app pins; it has no row here.
+    expect(others).toEqual([]);
   });
 
   it("moves the CLI and the SDK together, retargets the build allowlist, and waits for a good turn", async () => {
@@ -457,7 +459,7 @@ describe("managed first installation", () => {
     const runtime = createHarnessRuntime({
       // The requesting task may already be running: initial installation is safe.
       isBusy: async () => true,
-      dataDirs: { "claude-code": join(root, "claude"), codex: join(root, "codex"), opencode: root },
+      dataDirs: { "claude-code": join(root, "claude"), opencode: root },
       bootstrapRecipe: async engine => engine === "opencode" ? recipe : undefined,
       run: async (command, args, cwd) => {
         if (command === "pnpm") {

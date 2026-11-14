@@ -471,7 +471,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     whenEngineReady: async (engine) => {
       if (isHarnessEngineId(engine)) {
         await runtimeReady;
-        if (options.autoUpgradeRuntimes === true && engine !== "codex") await harnessRuntime.install(engine);
+        if (options.autoUpgradeRuntimes === true) await harnessRuntime.install(engine);
       }
     },
     threads,
@@ -1849,8 +1849,9 @@ export function createApp(options: CreateAppOptions): VgentApp {
   // 引擎能力表. The client shows what an engine can do from this and never
   // branches on its name.
   // --- 引擎运行时 ---------------------------------------------------------
-  // Which Claude Code / Codex is installed, what the newest is, and moving
-  // between them. An install takes a while, so both POSTs answer when it is
+  // Which Claude Code / OpenCode is installed, what the newest is, and moving
+  // between them. Codex is pinned with the app: `native-codex` below only
+  // reports and downloads that one version. An install takes a while, so both POSTs answer when it is
   // over — with the fresh status, or with why it was refused or rolled back.
   const asRuntimeEngine = (value: string): HarnessEngineId => {
     if (isHarnessEngineId(value)) return value;

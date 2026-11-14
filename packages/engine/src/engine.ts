@@ -1,7 +1,7 @@
 import { restoreContext, saveContext } from "./context-cache.js";
 import { observeProvider, type FailureClass } from "./failures.js";
 import { createHash, randomUUID } from "node:crypto";
-import { promptCaching } from "./prompt-caching.js";
+import { promptCaching, withCacheBreakpoints } from "./prompt-caching.js";
 import { isRuntimeContext } from "./runtime-context.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fitContext, estimateTokens } from "./context.js";
@@ -381,7 +381,8 @@ export function createVgentEngine(options: VgentEngineOptions): VgentEngine {
   const reasoning = portableReasoning(options.model, options.providers ?? [], options.reasoning);
 
   const agent = new ToolLoopAgent({
-    model,
+    // Compaction summaries keep calling `model`: only the loop's own requests carry cache breakpoints.
+    model: withCacheBreakpoints(model, options.providers),
     ...caching,
     ...(reasoning == null ? {} : { reasoning }),
     // Merged with, not replacing, the defaults `createCodexSubscriptionModel`

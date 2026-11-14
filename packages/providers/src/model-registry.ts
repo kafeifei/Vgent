@@ -170,6 +170,26 @@ function sdkProviderFor(providerId: string, agent: ProviderAgentConfig, apiKey: 
   }
 }
 
+/**
+ * The settings-page endpoint a resolved model was built from, or undefined for
+ * anything else (the gateway, the Codex login, a model the caller built).
+ *
+ * `sdkProviderFor` hands the provider's id to the SDK packages that take a
+ * name, and they stamp it on every model: `@ai-sdk/anthropic` as given,
+ * `@ai-sdk/openai` as `<id>.responses`. Those are the two protocols a caller
+ * has to tell apart from the model alone, so this is the one place that reads
+ * the id back; the other packages name their models after themselves.
+ */
+export function providerAgentOf(model: LanguageModel | undefined, providers: readonly ProviderConfig[] = []): ProviderAgentConfig | undefined {
+  if (model == null || typeof model === "string") return undefined;
+  for (const provider of providers) {
+    const agent = provider.agents.vgent;
+    const name = agent?.protocol === "anthropic" ? provider.id : agent?.protocol === "openai" ? `${provider.id}.responses` : undefined;
+    if (name === model.provider) return agent;
+  }
+  return undefined;
+}
+
 export interface ModelRegistryOptions {
   /** The providers from the settings page. Only those with a `vgent` agent are registered. */
   providers?: readonly ProviderConfig[];

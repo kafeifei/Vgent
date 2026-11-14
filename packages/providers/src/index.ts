@@ -52,6 +52,7 @@ export {
   anthropicSdkBaseURL,
   createModelRegistry,
   describeModelSpec,
+  providerAgentOf,
 } from "./model-registry.js";
 export type { ModelRegistry, ModelRegistryOptions, ModelSpecKind } from "./model-registry.js";
 export { ModelDiscoveryError, canDiscoverModels, discoverProviderModels } from "./discover.js";

@@ -1,5 +1,6 @@
 import { openai } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
+import { providerAgentOf } from "./model-registry.js";
 import type { ProviderConfig } from "./provider-config.js";
 
 // GPT-5.4 is documented by the SDK; GPT-5.5 and GPT-6-astra were verified live.
@@ -11,7 +12,7 @@ export function createOpenAIToolSearch(model: LanguageModel | undefined, provide
   if (model == null || typeof model === "string") return undefined;
   if (!HOSTED_TOOL_SEARCH_MODELS.includes(model.modelId)) return undefined;
   if (model.provider !== "codex-subscription.responses") {
-    const config = providers.find((provider) => `${provider.id}.responses` === model.provider)?.agents.vgent;
+    const config = providerAgentOf(model, providers);
     if (config?.protocol !== "openai") return undefined;
     try {
       const url = new URL(config.baseURL);

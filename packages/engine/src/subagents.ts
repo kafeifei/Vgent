@@ -1,4 +1,4 @@
-import { promptCaching } from "./prompt-caching.js";
+import { promptCaching, withCacheBreakpoints } from "./prompt-caching.js";
 import { isRuntimeContext } from "./runtime-context.js";
 import { restoreContext, saveContext } from "./context-cache.js";
 import type { ProviderConfig } from "@vgent/providers";
@@ -128,7 +128,7 @@ async function* streamChild(
   const { tools } = setup;
   const maxSteps = options.maxSteps ?? (kind === "coder" ? CODER_MAX_STEPS : EXPLORE_MAX_STEPS);
   const agent = new ToolLoopAgent({
-    model: options.model,
+    model: withCacheBreakpoints(options.model, options.providers),
     ...caching,
     ...(options.providerOptions == null ? {} : { providerOptions: {
       ...caching.providerOptions,

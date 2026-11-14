@@ -1,6 +1,6 @@
 import { generateText } from "ai";
 import { describe, expect, it } from "vitest";
-import { anthropicSdkBaseURL, bedrockRegionOf, createModelRegistry, describeModelSpec } from "./model-registry.js";
+import { anthropicSdkBaseURL, bedrockRegionOf, createModelRegistry, describeModelSpec, providerAgentOf } from "./model-registry.js";
 import { PROVIDER_PROTOCOLS, SDK_KINDS, type ProviderConfig, type ProviderProtocol } from "./provider-config.js";
 
 const deepseek: ProviderConfig = {
@@ -167,6 +167,21 @@ describe("every protocol", () => {
     expect(new URL(seen[0]!.url).host).toBe(new URL(baseURL!).host);
     const sent = [...seen[0]!.headers.values()].join("\n");
     expect(sent).toContain("sk-the-key");
+  });
+
+  it("finds the configured endpoint a resolved model came from, for the protocols that name their models after it", () => {
+    const openai: ProviderConfig = { id: "official", name: "OpenAI", apiKey: "sk", agents: { vgent: { baseURL: "https://api.openai.com/v1", protocol: "openai", models: [] } } };
+    const providers = [deepseek, kimi, openai, claudeOnly];
+    const registry = createModelRegistry({ providers });
+    expect(providerAgentOf(registry.languageModel("kimi:kimi-k3"), providers)).toBe(kimi.agents.vgent);
+    expect(providerAgentOf(registry.languageModel("kimi:not-ticked"), providers)?.protocol).toBe("anthropic");
+    expect(providerAgentOf(registry.languageModel("official:gpt-test"), providers)).toBe(openai.agents.vgent);
+    // The other packages name their models after themselves, and a model is not matched without its provider list.
+    expect(providerAgentOf(registry.languageModel("deepseek:deepseek-v4-pro"), providers)).toBeUndefined();
+    expect(providerAgentOf(registry.languageModel("kimi:kimi-k3"))).toBeUndefined();
+    expect(providerAgentOf(registry.languageModel("kimi:kimi-k3"), [openai, claudeOnly])).toBeUndefined();
+    expect(providerAgentOf("kimi:kimi-k3", providers)).toBeUndefined();
+    expect(providerAgentOf(undefined, providers)).toBeUndefined();
   });
 
   it("reads a Bedrock region out of its address", () => {

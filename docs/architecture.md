@@ -95,6 +95,16 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 #### 自研引擎请求缓存
 
 - `prompt-caching.ts` 直接使用 AI SDK 的 `providerOptions.openai.promptCacheKey`：服务端取稳定 `thread.id`，子代理取持久 `taskId`（恢复沿用，不和主代理共用）；CLI 有 session 文件时取绝对路径的 SHA-256，无会话标识时使用本引擎实例的 UUID。仅 Codex 订阅额外传 `session-id`；不改 `store:false`、推理强度、摘要或服务档位。
+- Anthropic Messages 协议（2026-11-14）：Anthropic 的接口不标断点就不缓存，以前这条路上每一步都按原价重发全部输入。现在设置页里 `protocol` 为 `anthropic` 的提供商（Anthropic 自己和兼容端点）的模型，主代理和子代理的每个请求带 `cache_control` 断点，一个请求最多 4 个（协议上限，`@ai-sdk/anthropic` 4.0.56 把第 5 个丢掉并给 warning），正好用满：
+  - 最后一个工具定义、system：请求里的顺序是 tools → system → messages，这两个盖住整个任务不变的部分。
+  - 最后一条消息：把这次请求写进缓存，给下一步、下一轮读。
+  - 模型最近一次回复之前的那条消息，也就是上一个请求结束的位置：上一次写入按精确位置读到。断点只往回找 20 个块，中间那一步并行调了很多工具时会找不到。
+  - 做法是 `prompt-caching.ts` 的 `withCacheBreakpoints()` 给模型包一层 `wrapLanguageModel` 中间件，在发出去的调用参数上写 `providerOptions.anthropic.cacheControl`，由 `@ai-sdk/anthropic` 转成对应块的 `cache_control`。引擎自己的 instructions、工具表、消息历史不动，下面那条规矩照旧；缓存按内容算前缀，断点挪位置不影响命中。
+  - v7 也支持在 `instructions`（传 `SystemModelMessage`）、工具的 `providerOptions` 和 `prepareStep` 返回的消息上直接写。没走这条路：`prepareStep` 返回的 `messages` 会带到后面的步骤，标记越积越多，还会进压缩缓存的前缀哈希。
+  - 用默认的 5 分钟 TTL。没用请求顶层的 `cache_control`（自动缓存），兼容端点不一定认。压缩摘要、子代理报告压缩这类一次性请求不带断点：写缓存比普通输入贵，写了没人读。前缀不到型号的最低长度（1024–4096 token）时接口照常处理、不缓存。
+  - 认协议用 `@vgent/providers` 的 `providerAgentOf()`：`sdkProviderFor` 把提供商 id 交给 SDK 当名字（`anthropic` 协议的模型 `provider` 就是 id，`openai` 协议是 `<id>.responses`），它按这个名字找回模型出自哪个提供商。`promptCaching()` 和 `createOpenAIToolSearch()` 原来各写一遍的匹配也改用它。
+  - 没覆盖：Gateway 上的 `anthropic/…`、Bedrock 上的 Claude、调用方自己构造的 `anthropic.messages` 模型，照旧不带断点。其它协议的请求一个字节没变。
+  - 只在假端点上核对了发出去的请求体（`packages/engine/src/anthropic-cache.test.ts`：三步加两轮、子代理、非 Anthropic 模型不受影响），没有用真实 Anthropic 端点验证命中率。
 - 一条规矩（2026-09-30，取 Pi 的做法）：请求开头只放整个任务都不变的东西，新信息只追加在末尾。工具定义、instructions 每步每轮都一样，历史只往后长，所有协议同一条路径。具体落点：
   - 计划只在 `updatePlan` 自己的调用和结果里，不再每步把续接状态塞进 instructions 或尾部 system 快照；子代理拿到的父任务计划跟在交给它的任务消息里，续跑时附上当时的计划。
   - 记忆工具描述不列现有条目（写一条就会改工具定义），模型先 `list`；用户约定按原话在本任务用户消息里查找，消息 ID 由工具记下，不再把最近 20 条用户消息塞给模型。

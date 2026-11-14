@@ -1,3 +1,4 @@
+import { createKeepAwake } from "./keep-awake.js";
 import { createRemoteService, type RemoteService } from "./remote/service.js";
 import { createAccountRegistry } from "./accounts/registry.js";
 import { createGitHubAccounts } from "./accounts/github.js";
@@ -169,6 +170,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       accountRegistry,
       github,
       log: consoleLogger,
+      keepAwake: createKeepAwake({ log: consoleLogger }),
       ...(webDist != null ? { webDist } : {}),
       // 「下载」 goes to the user's Downloads folder unless told otherwise — a scratch instance is told otherwise.
       ...(downloadsDir != null && downloadsDir.length > 0 ? { downloadsDir: resolve(downloadsDir) } : {}),

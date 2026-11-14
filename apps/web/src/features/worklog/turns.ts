@@ -65,6 +65,12 @@ export const isOpenApproval = (part: ToolPart): boolean => part.state === "appro
 
 function blocksOf(message: UIMessage): Block[] {
   const blocks: Block[] = [];
+  // Where each `toolCallId` appears last. Worked out once: this runs for the
+  // whole message on every streamed frame, and a turn can hold thousands of calls.
+  const lastOf = new Map<string, number>();
+  message.parts.forEach((part, index) => {
+    if (isToolUIPart(part)) lastOf.set(part.toolCallId, index);
+  });
   message.parts.forEach((part, index) => {
     const key = `${message.id}:${index}`;
     const steer = steerTextOf(part);
@@ -93,9 +99,7 @@ function blocksOf(message: UIMessage): Block[] {
       // part with the same id — the SDK only reconciles `tool-input-start`
       // inside the current step — and the stale one is stuck `input-streaming`
       // forever. Only the last part of a `toolCallId` is the real one.
-      const stale = blocks.findIndex((block) => block.kind === "tool" && block.part.toolCallId === part.toolCallId);
-      if (stale >= 0) blocks.splice(stale, 1);
-      blocks.push({ kind: "tool", key, part });
+      if (lastOf.get(part.toolCallId) === index) blocks.push({ kind: "tool", key, part });
     }
   });
   return blocks;

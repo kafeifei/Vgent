@@ -29,6 +29,7 @@ import type { QueueStore } from "./queue.js";
 import { forkNote } from "./fork.js";
 import { projectOfThread } from "./no-project.js";
 import { restoreNote } from "./restore.js";
+import type { KeepAwake } from "./keep-awake.js";
 import { pendingHumanStatus, restartNote, RESTART_RESUME_TEXT } from "./restart.js";
 import { compactionChunk, isCompactionPart } from "./compaction.js";
 import { expandSteers, steerChunk, withoutPromotedSteers } from "./steer.js";
@@ -383,6 +384,8 @@ export function createRunManager(options: {
    * and is not reported. Never awaited into the turn: a rejection is logged.
    */
   onTurnSettled?: (info: { engine: EngineId; ok: boolean; produced: boolean }) => Promise<void>;
+  /** Holds off idle sleep while a turn runs. Absent, nothing does. */
+  keepAwake?: KeepAwake;
   /**
    * 排队. Absent leaves the manager without a dispatcher — nothing is ever sent
    * by itself, which is what a test that only drives turns by hand wants.
@@ -401,7 +404,19 @@ export function createRunManager(options: {
   const log = options.log ?? silentLogger;
   const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
   let shuttingDown = false;
-  const runs = new Map<string, LiveRun>();
+  /** The turns that are running. Told to `keepAwake` on every change, so the machine stays up exactly while one is. */
+  const runs = new (class extends Map<string, LiveRun> {
+    override set(key: string, value: LiveRun) {
+      super.set(key, value);
+      options.keepAwake?.sync(this.size);
+      return this;
+    }
+    override delete(key: string) {
+      const deleted = super.delete(key);
+      options.keepAwake?.sync(this.size);
+      return deleted;
+    }
+  })();
   const owners = new Map<string, LiveRun>();
   const writing = new Map<string, Promise<void>>();
   /** Serialize only turn startup, not the turn itself or queue writes. */

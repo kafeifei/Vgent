@@ -41,6 +41,7 @@ import { createFiles } from "./files.js";
 import { harnessBootstrapRecipe } from "@vgent/engines";
 import { checkApplicationUpdate, runtimeEnvironment } from "./runtime-environment.js";
 import { ensureNativeCodex, nativeCodexStatus } from "./native-codex-runtime.js";
+import type { KeepAwake } from "./keep-awake.js";
 import { isHarnessEngineId, type HarnessEngineId, type HarnessRuntime } from "./harness-runtime.js";
 import { createHarnessRuntime } from "./harness-runtime.js";
 import type { ChangesResponse, DiffBase, Git } from "./git.js";
@@ -109,6 +110,8 @@ export interface CreateAppOptions {
   dataDir: string;
   token: string;
   remote?: RemoteService;
+  /** Holds off idle sleep while a turn runs. The real server passes one; tests and scratch callers leave the machine alone. */
+  keepAwake?: KeepAwake;
   registry?: EngineRegistry;
   /** The `git diff` backend behind the changes routes. Tests inject a shorter-fused one. */
   git?: Git;
@@ -480,6 +483,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
     modelFor: (thread) => modelFor(thread),
     savePlan: (threadId, content) => plans.put(threadId, content).then(() => {}),
     onTurnSettled: ({ engine, ok, produced }) => harnessRuntime.reportTurn(engine, { ok, produced }),
+    ...(options.keepAwake != null ? { keepAwake: options.keepAwake } : {}),
     queue,
     ...(options.stopTimeoutMs != null ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
   });
@@ -2128,6 +2132,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
       for (const unsubscribe of unsubscribes) unsubscribe();
       clients.clear();
       await Promise.all([runs.stopAll(shutdownOptions), options.remote?.stop()]);
+      options.keepAwake?.release();
       // Last: the runs above are what send requests through the Copilot relay.
       await accounts.close();
     },

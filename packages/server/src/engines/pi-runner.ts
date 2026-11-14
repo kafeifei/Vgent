@@ -257,6 +257,8 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   }
   const gates = new Map<string, Gate>();
   let pauseTimer: NodeJS.Timeout | undefined;
+  /** Calls the human has just let through, until their result is out: a quick one finishes before the turn parks again. */
+  const answering = new Set<string>();
   /** The calls of the current round whose task has started and has neither run nor been refused yet. */
   let undecided: readonly string[] = [];
   const undecidedIn = (live: LiveState): string[] => (live.tools ?? []).flatMap((slot) => (slot.status === "pending" && slot.taskId != null ? [slot.callId] : []));
@@ -336,6 +338,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
 
   const onToolResult = (message: ToolResultMessage, diagnostics: readonly ToolDiagnostic[]) => {
     const id = message.toolCallId;
+    answering.delete(id);
     // A run picked up after a crash delivers results of calls an earlier process announced.
     const { name, input } = announce({ id, ...(knownCalls.get(id) ?? { name: message.toolName, arguments: {} }) });
     preliminary.delete(id);
@@ -467,7 +470,8 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
       pauseTimer = undefined;
       if (gates.size === 0 || completed) return;
       // A sibling call still on its way to its own approval: the cards of one round reach the human together.
-      if (Date.now() < deadline && undecided.some((id) => !gates.has(approvalIdOf(id)))) pauseTimer = setTimeout(tick, PAUSE_DELAY_MS);
+      // Or a call just let through that is about to report: its result belongs with the answer that released it.
+      if (Date.now() < deadline && (answering.size > 0 || undecided.some((id) => !gates.has(approvalIdOf(id))))) pauseTimer = setTimeout(tick, PAUSE_DELAY_MS);
       else pause();
     };
     pauseTimer = setTimeout(tick, PAUSE_DELAY_MS);
@@ -746,6 +750,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
             const gate = gates.get(part.approvalId);
             if (gate == null) continue;
             gates.delete(part.approvalId);
+            if (part.approved) answering.add(gate.toolCall.toolCallId);
             emit({ type: "tool-approval-response", approvalId: part.approvalId, toolCall: gate.toolCall, approved: part.approved, ...(part.reason != null ? { reason: part.reason } : {}) });
             gate.resolve({ approved: part.approved, reason: part.reason });
           }

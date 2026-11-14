@@ -14,8 +14,8 @@ const settingsWith = (runMode: PermissionMode, allowlist: string[] = []): Settin
 
 describe("引擎能力表", () => {
   it("names every engine the registry serves", () => {
-    expect(engineDescriptors(registry).map((entry) => entry.id)).toEqual(["codex", "claude-code", "vgent", "opencode"]);
-    expect(engineDescriptors(registry).map((entry) => entry.label)).toEqual(["Codex", "Claude Code", "Vgent", "OpenCode"]);
+    expect(engineDescriptors(registry).map((entry) => entry.id)).toEqual(["codex", "claude-code", "vgent", "opencode", "pi"]);
+    expect(engineDescriptors(registry).map((entry) => entry.label)).toEqual(["Codex", "Claude Code", "Vgent", "OpenCode", "Pi Durable"]);
   });
 
   it("matches 产品文档's table", () => {
@@ -47,6 +47,19 @@ describe("引擎能力表", () => {
       steer: true,
       customProviders: true,
     });
+    expect(registry.pi.descriptor.capabilities).toEqual({
+      approvals: true,
+      askUser: false,
+      planMode: false,
+      compact: false,
+      extensions: false,
+      steer: true,
+      customProviders: true,
+    });
+    // Stateful, and handed attachments as paths: its session lives in the task's own SQLite file.
+    expect(registry.pi.statelessTurns).toBeUndefined();
+    expect(registry.pi.readsFileParts).toBeUndefined();
+    expect(engineDescriptors(registry).find((entry) => entry.id === "pi")?.options).toEqual({});
   });
 });
 
@@ -58,7 +71,7 @@ describe("effectivePermission", () => {
   });
 
   it("gives every engine that can ask the global run mode", () => {
-    for (const engine of ["codex", "claude-code", "vgent", "opencode"] as const) {
+    for (const engine of ["codex", "claude-code", "vgent", "opencode", "pi"] as const) {
       for (const mode of MODES) {
         expect(effectivePermission(registry[engine].descriptor.capabilities, settingsWith(mode)).permissionMode).toBe(mode);
       }

@@ -53,7 +53,7 @@ function toUsage(raw: unknown): LanguageModelUsage {
   };
 }
 
-function addUsage(a: LanguageModelUsage, b: LanguageModelUsage): LanguageModelUsage {
+export function addUsage(a: LanguageModelUsage, b: LanguageModelUsage): LanguageModelUsage {
   const sum = (x: number | undefined, y: number | undefined) => (x ?? 0) + (y ?? 0);
   return {
     inputTokens: sum(a.inputTokens, b.inputTokens),
@@ -76,7 +76,7 @@ function addUsage(a: LanguageModelUsage, b: LanguageModelUsage): LanguageModelUs
  * takes usage from. Codex reports the call's tokens and nothing about its
  * timing, so the performance figures are zeros rather than guesses.
  */
-function finishStep(usage: LanguageModelUsage, modelId: string): Part {
+export function finishStep(usage: LanguageModelUsage, modelId: string): Extract<Part, { type: "finish-step" }> {
   return {
     type: "finish-step",
     response: { id: "", timestamp: new Date(), modelId },

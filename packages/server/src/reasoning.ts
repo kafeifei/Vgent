@@ -42,6 +42,8 @@ const CARRIED_LEVELS: Record<ReasoningEngine, readonly string[]> = {
   vgent: ["none", "minimal", "low", "medium", "high", "xhigh"],
   // OpenCode's variant names: it derives the set per model and ignores one the model lacks.
   opencode: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  // Pi's thinking levels; `none` is its `off`.
+  pi: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
 /** What is offered for a model nobody knows anything about. */
@@ -50,6 +52,7 @@ const UNKNOWN_MODEL_LEVELS: Record<ReasoningEngine, readonly string[]> = {
   codex: ["low", "medium", "high", "xhigh"],
   vgent: [PROVIDER_DEFAULT_LEVEL, "low", "medium", "high"],
   opencode: [PROVIDER_DEFAULT_LEVEL, "low", "medium", "high"],
+  pi: [PROVIDER_DEFAULT_LEVEL, "low", "medium", "high"],
 };
 
 /**

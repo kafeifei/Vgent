@@ -41,6 +41,8 @@ export const ENGINE_OPTION_DEFAULTS: Readonly<Record<EngineId, Readonly<EngineOp
   codex: { subagents: true, memory: true, webSearch: "cached" },
   opencode: { subagents: true, memory: true, todos: true, web: true, lsp: true },
   vgent: { subagents: true, memory: true, todos: true },
+  // Pi Durable runs with its four built-in tools and nothing to switch.
+  pi: {},
 };
 
 const WEB_SEARCH_MODES: readonly WebSearchMode[] = ["live", "cached", "disabled"];

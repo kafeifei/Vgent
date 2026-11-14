@@ -59,6 +59,24 @@ describe("buildModelChoices", () => {
     expect(mine.some((choice) => choice.label === "GPT-Old")).toBe(true);
   });
 
+  it("offers an engine that lists the same models — Pi Durable, by the in-house engine's ids — as one more route, never as rows of its own", () => {
+    const pi: ModelEntry[] = [
+      { id: "codex-subscription:gpt-6", label: "GPT-6", modelKey: "codex-subscription/gpt-6", source: CODEX, vendor: "openai" },
+      { id: "xd:qwen", label: "qwen", modelKey: "xd/qwen", source: XD },
+    ];
+    const withPi = buildModelChoices([...ENGINES, engine("pi", "Pi Durable")], { ...catalogs, pi });
+    expect(withPi.map((choice) => choice.label)).toEqual(choices.map((choice) => choice.label));
+    const gpt = withPi.find((choice) => choice.key === "codex-subscription/gpt-6")!;
+    expect(gpt.routes.map((route) => [route.engine, route.label, route.entry.id])).toEqual([
+      ["vgent", "Vgent", "codex-subscription:gpt-6"],
+      ["codex", "Codex", "gpt-6"],
+      ["pi", "Pi Durable", "codex-subscription:gpt-6"],
+    ]);
+    // Clicking the row still goes to the model's own default engine; Pi Durable is a choice under it.
+    expect(preferredRoute(gpt, "vgent", false)?.engine).toBe("codex");
+    expect(currentChoice(withPi, "pi", "xd:qwen")?.key).toBe("xd/qwen");
+  });
+
   it("finds the row the task is on by the engine's own id for it", () => {
     expect(currentChoice(choices, "codex", "gpt-6")?.key).toBe("codex-subscription/gpt-6");
     expect(currentChoice(choices, "vgent", "codex-subscription:gpt-6")?.key).toBe("codex-subscription/gpt-6");

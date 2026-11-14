@@ -65,7 +65,8 @@ function byteLimit(limit: number): Transform {
   });
 }
 
-function baseEnv(): Record<string, string> {
+/** What a command the agent runs inherits from the host: `PATH`, `HOME`, `LANG`, and nothing the server itself was started with. */
+export function commandBaseEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of INHERITED_ENV_KEYS) {
     const value = process.env[key];
@@ -109,7 +110,7 @@ async function runLocal(
   return new Promise<LocalRunResult>((resolvePromise, reject) => {
     const child = spawn("/bin/sh", ["-c", command], {
       cwd: workingDirectory ?? defaultCwd,
-      env: { ...baseEnv(), ...env },
+      env: { ...commandBaseEnv(), ...env },
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -1,0 +1,227 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxProviderHandle, type Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import type { Harness } from "@earendil-works/pi-durable";
+import { isToolUIPart, type UIMessage } from "ai";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp, type VgentApp } from "../app.js";
+import { RESTART_RESUME_TEXT } from "../restart.js";
+import type { Project, ThreadMessageMetadata, ThreadRecord } from "../types.js";
+import { createPiEngineFactory } from "./pi.js";
+import { createEngineRegistry } from "./registry.js";
+
+/**
+ * Pi Durable through the whole server: the run manager, the UI message stream
+ * and the stored task, with pi-ai's scripted provider as the model.
+ */
+
+const TOKEN = "test-token-0123456789";
+const ORIGIN = "http://127.0.0.1:7412";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const user = (id: string, text: string): UIMessage => ({ id, role: "user", parts: [{ type: "text", text }] });
+const userTexts = (messages: readonly Message[]): string[] =>
+  messages.flatMap((message) => (message.role === "user" ? [typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("")] : []));
+
+describe("Pi Durable 引擎 · 经服务端", () => {
+  let dir: string;
+  let faux: FauxProviderHandle;
+  let harnesses: Harness[];
+  const apps: VgentApp[] = [];
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "vgent-pi-server-"));
+    faux = fauxProvider({ models: [{ id: "faux-1", reasoning: true }] });
+    harnesses = [];
+  });
+  afterEach(async () => {
+    await Promise.all(apps.splice(0).map((app) => app.shutdown()));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const factory = () => {
+    const models = createModels();
+    models.setProvider(faux.provider);
+    return createPiEngineFactory({ models: { models, model: { provider: faux.provider.id, modelId: "faux-1" } }, onHarness: (harness) => harnesses.push(harness) });
+  };
+
+  const start = (): VgentApp => {
+    const app = createApp({
+      dataDir: join(dir, "data"),
+      token: TOKEN,
+      downloadsDir: join(dir, "Downloads"),
+      probeClaudeLogin: async () => ({ loggedIn: false }),
+      accountOptions: { probeCodex: async () => ({ codex: { available: false, source: null } }) },
+      catalogFetch: async () => {
+        throw new Error("offline in tests");
+      },
+      registry: createEngineRegistry({ pi: factory() }),
+    });
+    apps.push(app);
+    return app;
+  };
+
+  const request = async (app: VgentApp, path: string, init?: { method?: string; body?: unknown }): Promise<Response> =>
+    app.app.request(`${ORIGIN}${path}`, {
+      method: init?.method ?? "GET",
+      headers: { authorization: `Bearer ${TOKEN}`, ...(init?.body != null ? { "content-type": "application/json" } : {}) },
+      ...(init?.body != null ? { body: JSON.stringify(init.body) } : {}),
+    });
+
+  /** A task on Pi Durable, under 运行模式 `mode` — global, so it is set before the task runs. */
+  const task = async (app: VgentApp, mode: "allow-reads" | "allow-all" = "allow-all"): Promise<ThreadRecord> => {
+    await request(app, "/api/settings", { method: "PUT", body: { runMode: mode } });
+    const project = (await (await request(app, "/api/projects", { method: "POST", body: { repoPath: dir } })).json()) as Project;
+    return (await (await request(app, "/api/threads", { method: "POST", body: { projectId: project.id, title: "Pi", engine: "pi" } })).json()) as ThreadRecord;
+  };
+
+  const chat = async (app: VgentApp, threadId: string, messages: UIMessage[]): Promise<{ type: string; [key: string]: unknown }[]> => {
+    const response = await request(app, `/api/chat/${threadId}`, { method: "POST", body: { messages } });
+    expect(response.status).toBe(200);
+    return (await response.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+      .map((line) => JSON.parse(line.slice(6)) as { type: string });
+  };
+
+  /** Starts a turn and reads its stream until `marker` has gone by; `rest` is the turn running to its end. */
+  const chatUntil = async (app: VgentApp, threadId: string, messages: UIMessage[], marker: string): Promise<{ rest: Promise<void> }> => {
+    const response = await request(app, `/api/chat/${threadId}`, { method: "POST", body: { messages } });
+    expect(response.status).toBe(200);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let seen = "";
+    while (!seen.includes(marker)) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`流结束了，没有出现 ${marker}`);
+      seen += value;
+    }
+    return {
+      rest: (async () => {
+        while (!(await reader.read()).done);
+      })(),
+    };
+  };
+
+  const settled = async (app: VgentApp, threadId: string, wanted: ThreadRecord["status"]): Promise<ThreadRecord> => {
+    for (let attempt = 0; attempt < 250; attempt++) {
+      const record = (await (await request(app, `/api/threads/${threadId}`)).json()) as ThreadRecord;
+      if (record.status === wanted) return record;
+      await sleep(20);
+    }
+    throw new Error(`任务 ${threadId} 没有进入状态 ${wanted}`);
+  };
+
+  const toolParts = (message: UIMessage | undefined) => (message?.parts ?? []).filter(isToolUIPart);
+
+  it("is offered with its capabilities and no switches", async () => {
+    const app = start();
+    const { engines } = (await (await request(app, "/api/engines")).json()) as { engines: { id: string; label: string; capabilities: object; options?: object }[] };
+    expect(engines.at(-1)).toEqual({
+      id: "pi",
+      label: "Pi Durable",
+      capabilities: { approvals: true, askUser: false, planMode: false, compact: false, extensions: false, steer: true, customProviders: true },
+      options: {},
+    });
+  });
+
+  it("runs a turn with a command: the stream, the stored tool card, and the usage the context ring reads", async () => {
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("Running it."), fauxToolCall("bash", { command: "echo hello" }, { id: "call-1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("It printed hello."),
+    ]);
+    const app = start();
+    const thread = await task(app);
+
+    const chunks = await chat(app, thread.id, [user("u1", "run echo hello")]);
+
+    expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe("Running it.It printed hello.");
+    expect(chunks.map((chunk) => chunk.type)).toEqual(expect.arrayContaining(["tool-input-available", "tool-output-available", "finish"]));
+    const record = await settled(app, thread.id, "idle");
+    expect(record.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    const [card] = toolParts(record.messages[1]);
+    expect(card).toMatchObject({ type: "dynamic-tool", toolName: "bash", toolCallId: "call-1", state: "output-available", input: { command: "echo hello" }, output: { exitCode: 0, stdout: "hello\n" } });
+    expect(card).not.toHaveProperty("preliminary", true);
+    const metadata = record.messages[1]?.metadata as ThreadMessageMetadata;
+    // The last step's prompt is how full the context is; the total is the turn's two steps.
+    expect(metadata.usage?.inputTokens).toBeGreaterThan(0);
+    expect(metadata.totalUsage?.outputTokens).toBeGreaterThan(metadata.usage?.outputTokens ?? 0);
+    expect(existsSync(join(dir, "data", "outputs", thread.id, "pi-durable", "session.sqlite"))).toBe(true);
+  });
+
+  it("parks on an approval under 请求批准 and runs the command when the card is answered", async () => {
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("bash", { command: "echo approved > out.txt" }, { id: "call-1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Written."),
+    ]);
+    const app = start();
+    const thread = await task(app, "allow-reads");
+
+    await chat(app, thread.id, [user("u1", "write the file")]);
+    const parked = await settled(app, thread.id, "awaiting-approval");
+    const asked = parked.messages.at(-1)!;
+    expect(toolParts(asked)[0]).toMatchObject({ toolName: "bash", state: "approval-requested", input: { command: "echo approved > out.txt" } });
+    expect(existsSync(join(dir, "out.txt"))).toBe(false);
+
+    // What `useChat`'s `addToolApprovalResponse` posts back.
+    const answered = { ...asked, parts: asked.parts.map((part) => (isToolUIPart(part) && part.state === "approval-requested" ? { ...part, state: "approval-responded", approval: { ...part.approval, approved: true } } : part)) } as UIMessage;
+    const chunks = await chat(app, thread.id, [...parked.messages.slice(0, -1), answered]);
+
+    expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe("Written.");
+    const done = await settled(app, thread.id, "idle");
+    expect(done.messages).toHaveLength(2);
+    expect(toolParts(done.messages[1])[0]).toMatchObject({ state: "output-available", output: { exitCode: 0 } });
+    expect(await readFile(join(dir, "out.txt"), "utf8")).toBe("approved\n");
+  });
+
+  it("stops a running turn and takes the next message as a fresh one", async () => {
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "echo started; sleep 30" }, { id: "call-1" })], { stopReason: "toolUse" })]);
+    const app = start();
+    const thread = await task(app);
+
+    // The command is running: its first output has reached the client.
+    const running = await chatUntil(app, thread.id, [user("u1", "sleep")], '"preliminary":true');
+    expect((await request(app, `/api/chat/${thread.id}/stop`, { method: "POST" })).status).toBeLessThan(300);
+    await running.rest;
+    const stopped = await settled(app, thread.id, "interrupted");
+
+    faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}`)]);
+    const chunks = await chat(app, thread.id, [...stopped.messages, user("u2", "still there?")]);
+    expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe("Users: sleep | still there?");
+    await settled(app, thread.id, "idle");
+  });
+
+  it("continues, at the next launch, the run a killed process left in the task's session", async () => {
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("Starting."), fauxToolCall("bash", { command: "echo started; sleep 30" }, { id: "call-1" })], { stopReason: "toolUse" }),
+      (transcript) => fauxAssistantMessage(`Recovered. Users: ${userTexts(transcript.messages).join(" | ")}`),
+    ]);
+    const first = start();
+    const thread = await task(first);
+    const running = await chatUntil(first, thread.id, [user("u1", "run the long command")], '"preliminary":true');
+
+    // The process dies: the session is cut off as it stands, and the task is left `running` on disk.
+    const path = join(dir, "data", "threads", `${thread.id}.json`);
+    const dying = JSON.parse(await readFile(path, "utf8")) as ThreadRecord;
+    expect(dying.status).toBe("running");
+    await harnesses[0]!.close(BACKGROUND_CONTEXT);
+    await running.rest;
+    await first.shutdown();
+    apps.splice(apps.indexOf(first), 1);
+    await writeFile(path, JSON.stringify(dying));
+
+    const second = start();
+    const record = await settled(second, thread.id, "idle");
+
+    // The server's own restart message started the turn; Pi was never given it as an input.
+    const texts = record.messages.map((message) => message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""));
+    expect(texts.at(-2)).toBe(RESTART_RESUME_TEXT);
+    expect(texts.at(-1)).toBe("Recovered. Users: run the long command");
+    // The command the dead process was running comes back as what it is: interrupted, not rerun.
+    expect(toolParts(record.messages.at(-1))[0]).toMatchObject({ toolName: "bash", toolCallId: "call-1", state: "output-error", input: { command: "echo started; sleep 30" } });
+    expect(faux.state.callCount).toBe(2);
+  });
+});

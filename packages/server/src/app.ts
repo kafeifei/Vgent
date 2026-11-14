@@ -14,6 +14,7 @@ import { resolveModel } from "@vgent/engine";
 import {
   ModelDiscoveryError,
   POPULAR_PROVIDER_IDS,
+  PROVIDER_AGENTS,
   PROVIDER_PROTOCOLS,
   discoverProviderModels,
   parseProviderInput,
@@ -21,6 +22,7 @@ import {
   providerModelSpec,
   redactProvider,
   summarizeCatalogProvider,
+  type ProviderConfig,
   type ProviderInput,
   type ProviderProtocol,
 } from "@vgent/providers";
@@ -393,6 +395,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
       accounts: engineAccounts,
       windowOf: async (model) => (await listModels("vgent")).models.find((entry) => entry.id === model)?.contextWindow,
       openCodeModelOf: async (model) => (await listModels("opencode")).models.find((entry) => entry.id === model),
+      piModelOf: async (model) => (await listModels("pi")).models.find((entry) => entry.id === model),
     });
   const git = options.git ?? createGit();
   const files = options.files ?? createFiles();
@@ -1915,9 +1918,17 @@ export function createApp(options: CreateAppOptions): VgentApp {
     const known = capabilitiesOf(engine).customProviders ? (await catalog.get()).providers : undefined;
     const modelOf = known != null ? createModelIndex(known) : undefined;
     const hasLogo = new Set(known?.map((entry) => entry.id));
+    // An engine without a column of its own lists what is ticked for the agent
+    // it rides on, where it speaks that endpoint's protocol.
+    const route = registry[engine].providerRoute;
+    const agent = route?.agent ?? PROVIDER_AGENTS.find((entry) => entry === engine);
+    const agentOf = (provider: ProviderConfig) => {
+      const config = agent != null ? provider.agents[agent] : undefined;
+      return config != null && (route == null || route.protocols.includes(config.protocol)) ? config : undefined;
+    };
     const fromProviders: ModelEntry[] = modelOf != null
       ? (await providers.list()).flatMap((provider) =>
-          (provider.agents[engine]?.models ?? []).map((model) => {
+          (agentOf(provider)?.models ?? []).map((model) => {
             const listed = modelOf(model.id);
             // A window the user never stored is the catalog's word for the model.
             const window = model.contextWindow ?? listed?.contextWindow;
@@ -1940,7 +1951,8 @@ export function createApp(options: CreateAppOptions): VgentApp {
     // What the 模型 table switched off stays in the list, marked: see `ModelEntry.hidden`.
     const copilotModels = await accounts.copilotModels(engine, refresh);
     const priceOf = modelOf ?? (await catalog.get().then((snapshot) => createModelIndex(snapshot.providers), () => undefined));
-    const models = orderBySource([...markHidden([...listing.models, ...copilotModels], current.hiddenModels?.[engine]), ...fromProviders], current.providerOrder)
+    // Such an engine has no switches of its own either: a model switched off for the agent it rides on is off here too.
+    const models = orderBySource([...markHidden([...listing.models, ...copilotModels], current.hiddenModels?.[route?.agent ?? engine]), ...fromProviders], current.providerOrder)
       .map((entry) => withCost(entry, priceOf));
     const usable = models.filter((entry) => entry.hidden !== true);
     const defaultModel = remembered != null && usable.some((entry) => entry.id === remembered) ? remembered : usable[0]?.id;
@@ -1983,7 +1995,9 @@ export function createApp(options: CreateAppOptions): VgentApp {
   app.put("/api/subscriptions/:id/models", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => undefined)) as { agent?: unknown; models?: unknown; enabled?: unknown } | undefined;
-    const agent = asEngine(body?.agent);
+    // A column of the table: an engine that has none of its own (it rides on another's) has nothing to switch here.
+    const engine = asEngine(body?.agent);
+    const agent = PROVIDER_AGENTS.find((entry) => entry === engine);
     const rowIds = Array.isArray(body?.models) ? body.models.filter((entry): entry is string => typeof entry === "string") : [];
     if (agent == null || typeof body?.enabled !== "boolean") throw new BadRequestError("需要 agent、models 和 enabled", "invalid_subscription_models");
     const rows = await subscriptions.models(id, await settings.get());

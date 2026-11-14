@@ -173,7 +173,34 @@ describe("provider routes", () => {
       codex: true,
       vgent: true,
       opencode: true,
+      pi: true,
     });
+  });
+
+  it("lists for Pi Durable what is ticked for the in-house engine, where it speaks the provider's protocol", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("CODEX_HOME", await tempDir());
+    vi.stubEnv("AI_GATEWAY_API_KEY", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+    const app = makeApp(await tempDir());
+    await request(app, "/api/providers", { method: "POST", body: deepseekInput });
+    // Gemini's own API: the in-house engine has a package for it, pi-ai has no way to be pointed at it.
+    await request(app, "/api/providers", {
+      method: "POST",
+      body: { name: "Gemini", apiKey: SECRET, agents: { vgent: { baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "google", models: [{ id: "gemini-3-pro" }] } } },
+    });
+
+    const list = async (engine: string) => ((await (await request(app, `/api/engines/${engine}/models`)).json()) as { models: { id: string; modelKey?: string; reasoningLevels?: string[] }[] }).models;
+    const vgent = await list("vgent");
+    const pi = await list("pi");
+
+    expect(vgent.map((model) => model.id)).toEqual(expect.arrayContaining(["deepseek:deepseek-v4-pro", "gemini:gemini-3-pro"]));
+    // The same spec and the same key as the in-house engine's row, so the picker shows the model once.
+    expect(pi.map((model) => model.id)).toEqual(["deepseek:deepseek-v4-pro"]);
+    expect(pi[0]).toMatchObject({ modelKey: "deepseek/deepseek-v4-pro", reasoningLevels: ["provider-default", "low", "medium", "high"] });
+    // No settings column of its own: the provider keeps exactly the agents it was connected with.
+    const stored = (await (await request(app, "/api/providers")).json()) as { providers: { id: string; agents: object }[] };
+    expect(Object.keys(stored.providers.find((provider) => provider.id === "deepseek")!.agents).sort()).toEqual(["claude-code", "vgent"]);
   });
 
   it("lists the sources in 提供商排序, and forgets a provider's place when it is disconnected", async () => {

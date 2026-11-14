@@ -70,6 +70,11 @@ describe("createSubscriptionService", () => {
       { id: "codex-subscription:gpt-5.5", label: "GPT-5.5", contextWindow: 272_000, source: codex },
       { id: "codex-subscription:gpt-5.5-mini", label: "GPT-5.5 mini", source: codex },
     ],
+    // Pi Durable lists the same Codex models, and is no column of the table: see the rows below.
+    pi: [
+      { id: "codex-subscription:gpt-5.5", label: "GPT-5.5", contextWindow: 272_000, source: codex },
+      { id: "codex-subscription:gpt-5.5-mini", label: "GPT-5.5 mini", source: codex },
+    ],
   };
   const uses = (...on: AccountUse[]) => (["models", "remote"] as const).map((id) => ({ id, enabled: on.includes(id) }));
   const ACCOUNTS: AccountSummary[] = [
@@ -131,7 +136,7 @@ describe("createSubscriptionService", () => {
   it("lists a Copilot model under each engine that can run it, and warns only when the account brings none", async () => {
     const github: AccountSummary = { id: "github", kind: "github", name: "GitHub", loggedIn: true, username: "octo", uses: uses("models") };
     const source = { kind: "provider" as const, id: "github-copilot", name: "GitHub Copilot · @octo", account: "github" };
-    const offered: Record<EngineId, string[]> = { vgent: ["claude", "gpt", "gemini"], opencode: ["claude", "gpt", "gemini"], codex: ["gpt"], "claude-code": ["claude"] };
+    const offered: Record<EngineId, string[]> = { vgent: ["claude", "gpt", "gemini"], opencode: ["claude", "gpt", "gemini"], codex: ["gpt"], "claude-code": ["claude"], pi: [] };
     const asked: Array<[EngineId, boolean]> = [];
     const copilotModels = async (engine: EngineId, refresh?: boolean) => {
       asked.push([engine, refresh === true]);

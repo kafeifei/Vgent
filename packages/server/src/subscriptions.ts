@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { claudeCommand, claudeLoginEnv } from "./claude-login.js";
 import { CODEX_SUBSCRIPTION_PREFIX } from "@vgent/engine";
+import type { ProviderAgent } from "@vgent/providers";
 import { accountSourceName, type ModelCatalogService, type ModelEntry } from "./models.js";
 import type { EngineId, Settings } from "./types.js";
 import type { AccountService } from "./accounts/service.js";
@@ -24,8 +25,12 @@ export interface SubscriptionModel {
   label: string;
   description?: string;
   contextWindow?: number;
-  /** Per agent that can run it: the id a task's `model` takes there, and whether that agent's picker offers it. */
-  agents: Partial<Record<EngineId, { spec: string; enabled: boolean }>>;
+  /**
+   * Per agent that can run it: the id a task's `model` takes there, and whether that agent's picker offers it.
+   * A column of the table is one of the provider page's agents; an engine that
+   * rides on another's column (`EngineFactory.providerRoute`) has none.
+   */
+  agents: Partial<Record<ProviderAgent, { spec: string; enabled: boolean }>>;
 }
 
 export interface SubscriptionAccount {
@@ -41,7 +46,7 @@ export interface SubscriptionAccount {
   /** How it is signed in when that is not the subscription itself (an API key, a cloud account). */
   method?: string;
   /** The agents this account is switched on for, in the order the table shows them. */
-  agents: EngineId[];
+  agents: ProviderAgent[];
   /** Why the model list is not the live one. */
   warning?: string;
   models: SubscriptionModel[];
@@ -120,7 +125,7 @@ export interface SubscriptionService {
 }
 
 /** The engines each platform's models run on, in the table's column order. */
-const ENGINES: Record<AccountKind, EngineId[]> = {
+const ENGINES: Record<AccountKind, ProviderAgent[]> = {
   claude: ["claude-code"],
   codex: ["vgent", "codex", "opencode"],
   // Each Copilot model only under the engines that speak a protocol Copilot serves it on: see `copilotEntry`.
@@ -142,7 +147,7 @@ export function createSubscriptionService(options: {
   const { modelCatalog } = options;
 
   /** Engines this account's models run on right now: switched on, and the engine lists them. */
-  const agentsOf = (account: AccountSummary): EngineId[] =>
+  const agentsOf = (account: AccountSummary): ProviderAgent[] =>
     account.uses.some((entry) => entry.id === "models" && entry.enabled) ? ENGINES[account.kind] : [];
 
   const rows = async (account: AccountSummary, settings: Settings, refresh: boolean): Promise<{ models: SubscriptionModel[]; warning?: string }> => {

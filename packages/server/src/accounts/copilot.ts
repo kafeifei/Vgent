@@ -40,6 +40,8 @@ const ENGINE_PROTOCOLS: Record<EngineId, readonly CopilotProtocol[]> = {
   opencode: ["messages", "responses", "chat-completions"],
   codex: ["responses"],
   "claude-code": ["messages"],
+  // Pi Durable is not wired to the Copilot relay.
+  pi: [],
 };
 
 /** The protocol `engine` runs `model` on, or none when it cannot. */

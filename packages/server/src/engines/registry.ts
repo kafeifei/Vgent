@@ -4,12 +4,14 @@ import type { AccountId, AccountUsage } from "../accounts/types.js";
 import type { CopilotModel } from "../accounts/copilot.js";
 import type { CopilotEndpoint } from "../accounts/copilot-relay.js";
 import type { EngineOutcome, TaskState } from "@vgent/engine";
+import type { ProviderAgent, ProviderProtocol } from "@vgent/providers";
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 import type { EngineId, HarnessState, Logger, PermissionMode, Project, ThreadRecord } from "../types.js";
 import type { EngineDescriptor } from "./capabilities.js";
 import { createClaudeCodeEngineFactory } from "./claude-code.js";
 import { createCodexEngineFactory } from "./codex.js";
 import { createOpenCodeEngineFactory, type OpenCodeEngineFactoryOptions } from "./opencode.js";
+import { createPiEngineFactory, type PiEngineFactoryOptions } from "./pi.js";
 import { createVgentEngineFactory } from "./vgent.js";
 
 /**
@@ -143,6 +145,12 @@ export interface EngineFactory {
    * given its path, to open with its own tools.
    */
   readsFileParts?: boolean;
+  /**
+   * For an engine that is not a column of the provider page's model table:
+   * the agent whose endpoint and ticked models it runs a provider on, and the
+   * protocols it can speak to one. Absent, the engine is its own column.
+   */
+  providerRoute?: { agent: ProviderAgent; protocols: readonly ProviderProtocol[] };
   create(ctx: EngineContext): Promise<EngineRunner>;
 }
 
@@ -190,13 +198,18 @@ export function engineDescriptors(registry: EngineRegistry): EngineDescriptor[] 
  */
 export type EngineFactoryOverride = Omit<EngineFactory, "descriptor"> & { descriptor?: EngineDescriptor };
 
-/** All four engines, each backed by its real runtime. */
+/** All five engines, each backed by its real runtime. */
 export function createEngineRegistry(
   overrides?: Partial<Record<EngineId, EngineFactoryOverride>>,
-  options: VgentEngineFactoryOptions & { accounts?: EngineAccounts; openCodeModelOf?: OpenCodeEngineFactoryOptions["modelOf"] } = {},
+  options: VgentEngineFactoryOptions & {
+    accounts?: EngineAccounts;
+    openCodeModelOf?: OpenCodeEngineFactoryOptions["modelOf"];
+    piModelOf?: PiEngineFactoryOptions["modelOf"];
+  } = {},
 ): EngineRegistry {
   // Insertion order is the order every list shows the agents in — the model
-  // picker's groups, the settings tables' columns: Codex, Claude Code, Vgent, OpenCode.
+  // picker's groups, the settings tables' columns: Codex, Claude Code, Vgent, OpenCode. Pi Durable comes
+  // last and only in the picker: it has no column of its own (`providerRoute`).
   const base: EngineRegistry = {
     codex: createCodexEngineFactory(options.accounts),
     "claude-code": createClaudeCodeEngineFactory(options.accounts),
@@ -205,11 +218,18 @@ export function createEngineRegistry(
       ...(options.accounts != null ? { accounts: options.accounts } : {}),
       ...(options.openCodeModelOf != null ? { modelOf: options.openCodeModelOf } : {}),
     }),
+    pi: createPiEngineFactory({
+      ...(options.accounts != null ? { accounts: options.accounts } : {}),
+      ...(options.piModelOf != null ? { modelOf: options.piModelOf } : {}),
+    }),
   };
   if (overrides == null) return base;
   for (const id of engineIds(base)) {
     const override = overrides[id];
-    if (override != null) base[id] = { ...override, descriptor: override.descriptor ?? base[id].descriptor };
+    if (override == null) continue;
+    // What the engine *is* stays the real one's: its row of the table, and whose provider column it rides on.
+    const providerRoute = override.providerRoute ?? base[id].providerRoute;
+    base[id] = { ...override, descriptor: override.descriptor ?? base[id].descriptor, ...(providerRoute != null ? { providerRoute } : {}) };
   }
   return base;
 }

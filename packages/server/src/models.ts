@@ -563,6 +563,13 @@ export function createModelCatalog(options: ModelCatalogOptions = {}): ModelCata
     }
   };
 
+  /** A row with its 思考 levels cut down to the ones `engine` can carry; its own default stays when it is among them. */
+  const carriedBy = (engine: EngineId, { reasoningLevels, defaultReasoningLevel, ...rest }: ModelEntry): ModelEntry => {
+    if (reasoningLevels == null) return rest;
+    const levels = reasoningFor(engine, reasoningLevels);
+    return { ...rest, ...levels, ...(defaultReasoningLevel != null && levels.reasoningLevels?.includes(defaultReasoningLevel) === true ? { defaultReasoningLevel } : {}) };
+  };
+
   /** A Codex model as one engine lists it; the Codex engine names it by slug, the in-house one behind the subscription prefix. */
   const codexEntry = (engine: "codex" | "vgent", modelOf: Awaited<ReturnType<typeof catalogModelOf>>) => (entry: CodexCatalogModel, account: CatalogAccount): ModelEntry => ({
     id: accountSpec(account.id, engine === "codex" ? entry.slug : `${CODEX_SUBSCRIPTION_PREFIX}${entry.slug}`),
@@ -589,16 +596,25 @@ export function createModelCatalog(options: ModelCatalogOptions = {}): ModelCata
    * own), and the window as Codex says it, with no longer one to choose.
    */
   const openCodeEntry = (entry: CodexCatalogModel, account: CatalogAccount): ModelEntry => {
-    const { reasoningLevels, defaultReasoningLevel, serviceTiers: _tiers, contextOptions: _options, ...rest } = codexEntry("vgent", undefined)(entry, account);
-    const levels = reasoningFor("opencode", reasoningLevels);
-    return {
-      ...rest,
-      ...(reasoningLevels != null ? levels : {}),
-      ...(reasoningLevels != null && defaultReasoningLevel != null && levels.reasoningLevels?.includes(defaultReasoningLevel) === true ? { defaultReasoningLevel } : {}),
-    };
+    const { serviceTiers: _tiers, contextOptions: _options, ...rest } = codexEntry("vgent", undefined)(entry, account);
+    return carriedBy("opencode", rest);
   };
 
   const buildOpenCode = async (): Promise<Omit<ModelCatalog, "engine" | "fetchedAt">> => codexRows(openCodeEntry);
+
+  /**
+   * Pi Durable lists the in-house engine's Codex rows — the same models under
+   * the same ids, on the same login — with the levels Pi has a thinking level
+   * for. No speed tiers: Pi Durable has no way to ask for one. The AI Gateway
+   * is left out: pi-ai reaches it only by its own name and env key.
+   */
+  const buildPi = async (): Promise<Omit<ModelCatalog, "engine" | "fetchedAt">> => {
+    const row = codexEntry("vgent", await catalogModelOf());
+    return codexRows((entry, account) => {
+      const { serviceTiers: _tiers, ...rest } = row(entry, account);
+      return carriedBy("pi", rest);
+    });
+  };
 
   const buildVgent = async (): Promise<Omit<ModelCatalog, "engine" | "fetchedAt">> => {
     const modelOf = await catalogModelOf();
@@ -663,6 +679,7 @@ export function createModelCatalog(options: ModelCatalogOptions = {}): ModelCata
       vgent: buildVgent,
       opencode: buildOpenCode,
       "claude-code": buildClaudeCode,
+      pi: buildPi,
     };
     return { engine, fetchedAt: new Date(now()).toISOString(), ...(await builders[engine]()) };
   };

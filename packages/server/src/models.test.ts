@@ -148,6 +148,40 @@ describe("createModelCatalog", () => {
     ]);
   });
 
+  it("lists for Pi Durable the in-house engine's Codex models under the same ids, and nothing from the gateway", async () => {
+    const withLevels = [
+      {
+        slug: "gpt-6-astra",
+        display_name: "GPT-6-Astra",
+        visibility: "list",
+        priority: 1,
+        context_window: 272_000,
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }, { effort: "xhigh" }, { effort: "ultra" }],
+        service_tiers: [{ id: "priority", name: "Fast" }],
+      },
+      { slug: "gpt-5.5", display_name: "GPT-5.5", visibility: "list", priority: 2 },
+    ];
+    const gateway: GatewayModelSource = { getAvailableModels: async () => ({ models: [{ id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5" }] }) };
+    const catalog = createModelCatalog({
+      env: { CODEX_HOME: await loggedInCodexHome(withLevels), AI_GATEWAY_API_KEY: "k" },
+      fetchCodexRemote: rejectRemote,
+      gateway,
+    });
+
+    const pi = await catalog.list("pi");
+    const vgent = await catalog.list("vgent");
+
+    expect(pi).toMatchObject({ engine: "pi", source: "codex-cache" });
+    expect(pi.models.map((entry) => entry.id)).toEqual(["codex-subscription:gpt-6-astra", "codex-subscription:gpt-5.5"]);
+    // One model under both engines: the picker shows it once and offers the engine as a choice.
+    expect(pi.models.map((entry) => entry.modelKey)).toEqual(vgent.models.slice(0, 2).map((entry) => entry.modelKey));
+    // Only the levels Pi has a thinking level for, and no speed tier: it cannot ask for one.
+    expect(pi.models[0]).toMatchObject({ reasoningLevels: ["low", "high", "xhigh"], defaultReasoningLevel: "high", contextWindow: 272_000 });
+    expect(pi.models[0]?.serviceTiers).toBeUndefined();
+    expect(vgent.models[0]?.serviceTiers).toEqual([{ id: "priority", name: "Fast" }]);
+    expect(pi.models[1]?.reasoningLevels).toBeUndefined();
+  });
+
   it("skips the gateway when no gateway credential is in the environment", async () => {
     let called = false;
     const catalog = createModelCatalog({

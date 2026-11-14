@@ -58,6 +58,21 @@ pnpm 固定项目的 packageManager 版本，在构建时下载官方 npm 包并
 - **补丁**：见 `patches/README.md` 的「OpenCode permission order」。
 - **用量**：OpenCode 的 `tokens.input` 只含未缓存输入，bridge 补丁把读取缓存、写入缓存补回 AI SDK 的输入总数，并保留分项；步骤、累计、会话差分共用这个映射。`message-usage.ts` 兼容旧 bridge 的续接流和历史记录，以当轮 `run.engine` 识别来源，每个 usage 写 `inputTokensIncludeCache` 防止二次相加。旧记录读出即修正，下一次正常保存时落盘，不因读取改变任务活动时间；其它引擎按 SDK 原有口径。详见 `patches/README.md` 的「OpenCode input usage」。
 
+### Pi Durable 引擎（2026-11-14）
+
+第五个引擎，id `pi`。用户想试一个「精简但不裸」的候选，先接进来比。底下是 Pi 项目的 `@earendil-works/pi-durable`（钉 1.5.2，实验性，API 随版本变）。它不在 AI SDK 上：模型走 `@earendil-works/pi-ai`，状态走 `@earendil-works/chord`。所以它不是 harness 适配器，和原生 Codex 一样在 server 里自己拼 `TextStreamPart`（`packages/server/src/engines/pi.ts` 工厂和提示词、`pi-models.ts` 模型、`pi-runner.ts` 运行）。
+
+- **会话**：每个任务一个 SQLite 文件，`<dataDir>/outputs/<threadId>/pi-durable/session.sqlite`，随任务删除，用 Node 自带的 `node:sqlite`。Pi 把用户输入、每次模型回复、每个工具调用和结果、生成到一半的回答都先提交到这个文件，再给人看。每回合打开一个 Harness，回合结束关掉；停在审批上的回合不关。
+- **流**：回合不由我们驱动。提交输入之后盯着会话的视图（`watch()`），把每次提交翻译成流分片：`pi.live` 里生成到一半的回答 → 文本和思考的增量；`pi.assistant` 条目 → 补齐余下的文本、工具调用、一个带用量的 `finish-step`；`pi.tool-result` 条目 → 工具结果（被拒绝的是 `tool-output-denied`，非零退出的命令仍是带退出码的结果，其余失败是 `tool-error`）；运行中的 bash 输出是 preliminary 结果，至多每 0.4 秒一次。输入结算、它的回答条目也出现在视图里，流结束并发 `finish`；run 失败（`runFailure`）则以流错误结束，写明原因和细节。pi-ai 的 `input` 不含缓存读写，换算成 v7 用量时加回去。
+- **工具和提示词**：只有包自带的 `read / write / edit / bash`，环境是任务工作目录上的 `NodeExecutionEnv`。Pi 的 bash 默认把所在进程的整个环境传给命令，这里换成和自研 bash 一样只传 `PATH / HOME / LANG`，server 自己环境里的 key 不会被命令读到。工具卡片上的输入按自研工具的写法给（`path` → `file_path`，`oldText / newText` → `old_string / new_string`，超时换成毫秒），结果按自研工具的形状给（bash 的 `exitCode / stdout`，edit 的 `diff`）。系统提示词是几段固定文字：一段几百 token 的说明、工作目录、`~/.agents/AGENTS.md` 和仓库的 AGENTS.md、skills 索引（和自研引擎读同一批目录，正文由模型用 `read` 去读）。Pi 按段保存提示词，只重发变了的段，所以里面不放时间这类每轮都变的东西。
+- **模型**：模型标识和自研引擎一样。Codex 订阅（`codex-subscription:<slug>`，可带 `@<账号>:`）走 pi-ai 的 `openai-codex-responses` 接口，token 是 Vgent 自己解析的那个（`getCodexTokenProvider`），每次请求现取，不进 pi-ai 的凭据库，也不让 pi-ai 自己登录；走 SSE，额度从响应头读。用 key 的提供商用设置页给自研引擎配的地址和 key：`openai-compatible` → Chat Completions（不发输出上限和 `store`），`openai` → Responses，`anthropic` → Messages（第三方地址用 Bearer，输出上限 16000，思考预算压到 8192 以内）。其余协议、AI Gateway、Copilot 接不了，选了在 `ensureAvailable` 报错。模型清单是自研引擎那份里它能跑的部分（`EngineFactory.providerRoute` 说它跟着哪一列走）；设置页没有它的列，自研那列关掉的模型它也不列。
+- **推理强度**：对应 Pi 的 thinking level，`none` 是它的 `off`。「不指定」和没有等级的模型按「不思考的模型」声明，什么都不发。
+- **审批**：`beforeTool` 钩子按自研引擎的策略判断（`decideApproval`，「一直允许」清单每次现读）；逐项批准下 write / edit 还要落在工作目录内、不在 `.git` 里才放行，因为 Pi 的这两个工具什么路径都接。要问时发 `tool-approval-request`、结束流、runner 留着（同一轮里几个调用的卡片一起给）；回答来了就放行或返回 block，同一个 run 接着跑，被拒绝的调用以「被拦下」的结果回给模型。1.5.2 没有把调用停在 signal 上的持久闸门（官方 README 的「Gates before a tool runs」是之后的版本），所以等待在进程里：应用重启会中断没回答的审批；下次打开这个会话时钩子重跑，重新问。
+- **引导、停止、重发**：引导是 `whenBusy: "steer"` 的输入，排在当前这轮工具之后，出现在记录里就回报「已送入」。停止是 `abort()`。每回合的输入带用户消息的 id 当 `requestId`，同一条消息重发拿到的是原来那次提交：还在跑就接着等，已有回答就直接重放，不再问模型。那次提交没得到回答（run 失败或被停止）时，重发算新的一次，换下一个 id（`<id>#2`）重新提交。
+- **意外退出后的续接**：新回合开始时会话里还有没跑完的 run，就 `resume()`，从它最后一次提交接着流。来的是服务端的自动续接消息（`RESTART_RESUME_TEXT` 开头）就不提交任何输入；run 已经以失败结束（正常退出时被中止的那种）就提交 `continue`；来的是用户的新消息就作为引导送进恢复的 run。被打断的工具调用 Pi 不重跑，给模型一个「被打断、可能已部分执行」的错误结果。
+- **没接的**：提问、计划模式、手动压缩（Pi 自己按窗口自动压）、MCP、记忆、子代理、联网、Computer Use、速度档位、挂起（`suspend`）；附件按路径给；`read` 读图不做缩放（没装图片处理器）。
+- **打包**：四个包是 `@vgent/server` 的普通依赖，`pnpm deploy` 原样带进内置服务，脚本不用改。内置服务的 `node_modules` 约多 96 MB，大头是 pi-ai 硬依赖的 `openai`、`@anthropic-ai/sdk`、`@google/genai`、AWS SDK，和 chord 的可选 peer 带进来的 esbuild（一个 Mach-O，签名步骤按文件头扫，会一并签）。没有原生模块；两个 wasm（Photon、QuickJS）跟着进来，引擎不加载。
+
 ### 自研引擎 `@vgent/engine`
 
 一个 `ToolLoopAgent` 驱动模型与工具循环。Vgent 提供工具实现、审批策略、上下文构造和产品状态；服务端 `RunManager` / `ThreadStore` 继续负责会话生命周期与持久化。

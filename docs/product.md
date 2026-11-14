@@ -115,17 +115,17 @@ SVG 永远只通过 `<img>` 显示，不放进页面；不做清洗，下载下�
 
 界面显示什么由这张表决定，由 server 在 `GET /api/engines` 里下发；web 里不允许再写 `engine === "vgent"` 这种判断。
 
-| 能力 | Claude Code | Codex | 自研 | OpenCode |
-| --- | --- | --- | --- | --- |
-| 审批（能「询问」） | ✓ | ✓ 原生 app-server，支持三档运行模式 | ✓ | ✓ |
-| 提问 askUserQuestions | ✓ 原生 AskUserQuestion（计划回合不开；等 24 小时，过期后迟到的回答作为新消息送达） | ✗ | ✓ | ✓ 原生 question（计划回合不开） |
-| 计划 / 待办 | ✓ TodoWrite | ✓ update_plan（目前不出 UI 部件） | ✓ updatePlan | ✓ todowrite |
-| Plan 模式 | ✓ 只读 + 提示词 | ✗（尚未接入 Plan 流程） | ✓ 只读工具 + 提示词 | ✓ 只读 + 提示词 |
-| 压缩上下文 | 引擎自管 | 引擎自管 | ✓ 手动 + 超预算裁剪 | 引擎自管（窗口按我们的目录告诉它） |
-| MCP / skills / 记忆 | ✗ 未接 | ✗ 未接 | ✓ | ✓ 设置页的 MCP、自研引擎的记忆（同一个目录）、自己的 skill |
-| 引导（运行中发的消息进当前回合） | ✓ harness 的 `experimental_steer` | ✓ 原生 app-server 的 `turn/steer` | ✓ 两步之间从队列取 | ✓ harness 的 `experimental_steer`（只报「已接收」，没有「已送入」） |
-| 用订阅 | ✓ Claude 订阅 | ✓ Codex 订阅 | ✓ Codex 订阅（Claude 订阅不行，条款所限） | ✓ Codex 订阅（Vgent 的账号，不用 OpenCode 自己的登录） |
-| 接用 key 的提供商 | ✓ 说 Anthropic 协议的那些 | ✓ 说 OpenAI Responses 协议的那些 | ✓ AI SDK 官方包能接的全部（15 种接法）+ OpenAI / Anthropic 兼容 | ✓ 同自研（同一个 AI SDK 包、同一个地址） |
+| 能力 | Claude Code | Codex | 自研 | OpenCode | Pi Durable |
+| --- | --- | --- | --- | --- | --- |
+| 审批（能「询问」） | ✓ | ✓ 原生 app-server，支持三档运行模式 | ✓ | ✓ | ✓ 三档运行模式；等待在进程里，应用重启会中断没回答的审批 |
+| 提问 askUserQuestions | ✓ 原生 AskUserQuestion（计划回合不开；等 24 小时，过期后迟到的回答作为新消息送达） | ✗ | ✓ | ✓ 原生 question（计划回合不开） | ✗ |
+| 计划 / 待办 | ✓ TodoWrite | ✓ update_plan（目前不出 UI 部件） | ✓ updatePlan | ✓ todowrite | ✗ |
+| Plan 模式 | ✓ 只读 + 提示词 | ✗（尚未接入 Plan 流程） | ✓ 只读工具 + 提示词 | ✓ 只读 + 提示词 | ✗ |
+| 压缩上下文 | 引擎自管 | 引擎自管 | ✓ 手动 + 超预算裁剪 | 引擎自管（窗口按我们的目录告诉它） | 引擎自管（按模型窗口自动压，没有手动） |
+| MCP / skills / 记忆 | ✗ 未接 | ✗ 未接 | ✓ | ✓ 设置页的 MCP、自研引擎的记忆（同一个目录）、自己的 skill | 只有 skills 索引（和自研读同一批目录）；MCP、记忆未接 |
+| 引导（运行中发的消息进当前回合） | ✓ harness 的 `experimental_steer` | ✓ 原生 app-server 的 `turn/steer` | ✓ 两步之间从队列取 | ✓ harness 的 `experimental_steer`（只报「已接收」，没有「已送入」） | ✓ 排在当前这轮工具之后，进了记录就报「已送入」 |
+| 用订阅 | ✓ Claude 订阅 | ✓ Codex 订阅 | ✓ Codex 订阅（Claude 订阅不行，条款所限） | ✓ Codex 订阅（Vgent 的账号，不用 OpenCode 自己的登录） | ✓ Codex 订阅（Vgent 的账号，不用 Pi 自己的登录） |
+| 接用 key 的提供商 | ✓ 说 Anthropic 协议的那些 | ✓ 说 OpenAI Responses 协议的那些 | ✓ AI SDK 官方包能接的全部（15 种接法）+ OpenAI / Anthropic 兼容 | ✓ 同自研（同一个 AI SDK 包、同一个地址） | ✓ 自研那列里说 OpenAI 兼容、OpenAI、Anthropic 协议的（没有自己的列） |
 
 **引擎选项**（2026-10-02，落在第 3 步执行）：设置「引擎」页每个引擎一行，点击弹出多选勾选菜单，只列影响模型能做成什么的：子代理、记忆、待办、联网、LSP 诊断。勾选后菜单保持展开，点击外部或再次点击该引擎收起；Codex 的联网搜索在菜单内保留实时 / 缓存 / 关三档。每个引擎只出现它真有的那几项，没有的不出现、不置灰。改了下一轮生效。
 
@@ -140,6 +140,8 @@ SVG 永远只通过 `<img>` 显示，不放进页面；不做清洗，下载下�
 OpenCode 的待办关掉后从它自己的工具列表里拿掉，模型看不见；子代理、抓取关掉后模型仍看得见、调用时被拒（适配器的权限表把这两个写死成「询问」，盖过 OpenCode 自己的工具配置）。debug 210 的待办开关在 OpenCode 上没生效：适配器把 `todowrite` 的权限名认成了 `write`，拦不到它，后来改成从工具列表里拿掉；Claude Code 关掉的工具模型看不见。Codex 的子代理要关 `agents.enabled` 才真没有，只关 `features.multi_agent` 新模型上还在。真跑验过的：三家的子代理和联网开关、Claude Code 的待办、OpenCode 的记忆；Claude Code 的自动记忆、Codex 的记忆、OpenCode 的 LSP 诊断只验到配置传进去了。MCP 和 Skills 不按引擎分：「工具与扩展」里配的 MCP 给自研引擎和 OpenCode；Claude Code 和 Codex 仍读它们自己的配置文件。
 
 OpenCode（2026-09-30 接入，试用中）：用户想拿它替掉自研引擎当默认，先接进来比。模型行和另外两个引擎共用——Codex 账号的 GPT 在选择器里还是一行，引擎子菜单多一个 OpenCode；设置页提供商的表多一列 OpenCode，老的提供商在这一列点开就用自研那列的地址。默认引擎还没换。
+
+Pi Durable（2026-11-14 接入，试用中）：用户想找一个「精简但不裸」的引擎，先接进来比。只有 read / write / edit / bash 四个工具和一段几百 token 的提示词；模型行和自研引擎共用同一个标识，选择器里还是一行，引擎子菜单多一个 Pi Durable。它在设置页没有列也没有引擎选项：跟着自研那列走，那列关掉的模型它也不列。会话每一步都先落盘，应用意外退出后接着原来那一轮跑，而不是另开一轮。默认引擎不变。
 
 能力缺失的处理原则：**明说，不装**。Codex 原生审批已接入（2026-10-08）：询问模式下命令和文件改动按原生策略等待审批；自动改文件模式放行任务目录内的文件改动，目录外及符号链接指向目录外的改动仍需审批；全自动不询问。审批卡支持允许、拒绝、一直允许，并展示完整命令、工作目录或文件改动。等待审批期间保留原生进程，回答后继续同一回合；应用重启会中断尚未回答的审批。
 

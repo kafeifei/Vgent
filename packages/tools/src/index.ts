@@ -29,7 +29,7 @@ import { createWriteTool } from "./tools/write.js";
 export { mutateFile } from "./mutations.js";
 export { foldFileName, isInsideGitMetadata, resolveToolPath, resolveWorkspacePath, type ResolvePathOptions } from "./paths.js";
 export { createNodeFileSystem, createSandboxFileSystem, type FileSystemLike, type FileStat } from "./fs.js";
-export { createLocalRunner, type LocalRunner, type LocalRunOptions, type LocalRunResult } from "./local-runner.js";
+export { commandBaseEnv, createLocalRunner, type LocalRunner, type LocalRunOptions, type LocalRunResult } from "./local-runner.js";
 export { truncateKeepingEnds, type TruncatedText } from "./output.js";
 export { buildEditDiff, type EditOccurrence } from "./diff.js";
 export type { Runner } from "./tools/bash.js";

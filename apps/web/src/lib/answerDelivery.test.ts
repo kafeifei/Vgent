@@ -407,6 +407,14 @@ describe("an answer the server refused", () => {
 
 describe("a second page opens the task while the answered turn is still going", () => {
   const shape = (message: UIMessage | undefined) => (message?.parts ?? []).map((part) => [part.type, "state" in part ? part.state : undefined]);
+  /** The page has the task open and is on its stream. Snapshots keep coming, as `/api/state` pushes them: the list's status can trail the record's. */
+  const joinedRunning = async (page: Client): Promise<void> => {
+    await vi.waitFor(async () => {
+      await page.sync();
+      await page.ready();
+      expect(page.chat.status).toBe("streaming");
+    }, { timeout: 15_000, interval: 50 });
+  };
 
   it("an approval answered: it shows the call from before the answer and what came of it, as the record has them", async () => {
     const w = await world();
@@ -419,9 +427,7 @@ describe("a second page opens the task while the answered turn is still going", 
     await vi.waitFor(async () => expect((await w.record()).status).toBe("running"), { timeout: 15_000 });
 
     const there = w.client(REMOTE);
-    await there.sync();
-    await there.ready();
-    await vi.waitFor(() => expect(there.chat.status).toBe("streaming"), { timeout: 15_000 });
+    await joinedRunning(there);
     // Mid-turn it already shows the call, not an empty message.
     expect(tools(there.chat.messages.at(-1)).map((part) => part.toolCallId)).toEqual(tools(here.chat.messages.at(-1)).map((part) => part.toolCallId));
 
@@ -447,9 +453,7 @@ describe("a second page opens the task while the answered turn is still going", 
     await vi.waitFor(async () => expect((await w.record()).status).toBe("running"), { timeout: 15_000 });
 
     const there = w.client(REMOTE);
-    await there.sync();
-    await there.ready();
-    await vi.waitFor(() => expect(there.chat.status).toBe("streaming"), { timeout: 15_000 });
+    await joinedRunning(there);
     expect(shape(there.chat.messages.at(-1)).length).toBeGreaterThanOrEqual(before.length);
 
     w.engine.release();

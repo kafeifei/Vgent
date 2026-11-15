@@ -203,6 +203,24 @@ describe("provider routes", () => {
     expect(Object.keys(stored.providers.find((provider) => provider.id === "deepseek")!.agents).sort()).toEqual(["claude-code", "vgent"]);
   });
 
+  it("preserves a local model's declared efforts through save and reload and lists only what each engine can carry", async () => {
+    vi.stubEnv("CODEX_HOME", await tempDir());
+    const dataDir = await tempDir();
+    const app = makeApp(dataDir);
+    const input = { id: "local", name: "Local", agents: {
+      vgent: { baseURL: "http://127.0.0.1:8000/v1", models: [{ id: "local-glm", reasoningLevels: ["low", "high", "max"] }, { id: "no-control", reasoningLevels: [] }] },
+      opencode: { baseURL: "http://127.0.0.1:8000/v1", models: [{ id: "local-glm", reasoningLevels: ["low", "high", "max"] }] },
+    } };
+    expect((await request(app, "/api/providers", { method: "POST", body: input })).status).toBe(201);
+    expect((await request(app, "/api/providers/local", { method: "PATCH", body: input })).status).toBe(200);
+    expect((await createProviderStore(dataDir).get("local"))?.agents.vgent?.models[0]?.reasoningLevels).toEqual(["low", "high", "max"]);
+    for (const engine of ["vgent", "opencode", "pi"]) {
+      const listing = await (await request(app, `/api/engines/${engine}/models`)).json() as { models: { id: string; reasoningLevels?: string[]; defaultReasoningLevel?: string }[] };
+      expect(listing.models.find((model) => model.id === "local:local-glm")).toMatchObject({ reasoningLevels: engine === "vgent" ? ["low", "high"] : ["low", "high", "max"], defaultReasoningLevel: "high" });
+      if (engine !== "opencode") expect(listing.models.find((model) => model.id === "local:no-control")).not.toHaveProperty("reasoningLevels");
+    }
+  });
+
   it("lists the sources in 提供商排序, and forgets a provider's place when it is disconnected", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("CODEX_HOME", await tempDir());

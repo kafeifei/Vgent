@@ -36,6 +36,13 @@ describe("parseProviderInput", () => {
     expect(() => parseProviderInput({ ...valid, id: "Codex Subscription" })).toThrow(/id/);
     expect(() => parseProviderInput({ ...valid, id: "codex-subscription" })).toThrow(/内置/);
   });
+
+  it("keeps endpoint-specific reasoning levels, including an explicit lack of a control", () => {
+    const input = (levels: unknown) => ({ name: "Local", agents: { vgent: { baseURL: "http://127.0.0.1:8000/v1", models: [{ id: "local-model", reasoningLevels: levels }] } } });
+    expect(parseProviderInput(input(["low", " high ", "max", "high"])).agents.vgent?.models[0]?.reasoningLevels).toEqual(["low", "high", "max"]);
+    expect(parseProviderInput(input([])).agents.vgent?.models[0]?.reasoningLevels).toEqual([]);
+    for (const invalid of ["high", [null], [""], [" "]]) expect(() => parseProviderInput(input(invalid))).toThrow(/reasoningLevels/);
+  });
 });
 
 describe("provider ids and specs", () => {

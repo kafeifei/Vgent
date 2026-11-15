@@ -544,7 +544,9 @@ docs/
 
 **每个模型的档位不一样**（用户当天第二次纠正：「每个模型不一定都一样的」——我第一版是按引擎发一套，错的）。`known` 是按模型查出来的：models.dev 每个模型带 `reasoning_options: [{ type: "effort", values: [...] }]`，`catalog.ts` 读成 `reasoningLevels`（空数组＝目录认识这个模型、它没有可调的强度），`createReasoningIndex()` 按模型名的最后一段建索引——公司网关的 `anthropic-claude/claude-opus-5` 查到的就是 Anthropic 自己那条。厂商自己的条目（id 不带 `/`）优先于聚合商转卖的同名条目，否则 OpenRouter 会盖掉 DeepSeek 自己写的档位。查到的列表再按**引擎带得过去的**裁一刀：Claude Code 的 `effort` 五档，Codex 的 `model_reasoning_effort`，自研引擎发的是 AI SDK v7 的顶层 `reasoning`（各家 provider 包自己翻译成 `reasoning_effort`、Anthropic 的 `effort` 等，见包内文档 `03-ai-sdk-core/26-reasoning.mdx`；它没有 `max`）。裁完是空的就不出 chip（Haiku 4.5）。默认是「高」，模型没有「高」就取它最高的一档。只有目录从没见过的模型才用引擎的通用档位，自研引擎那套里多一个「不指定」（`provider-default`，什么都不发）：对一个一无所知的端点，必须留一条它拒收这个参数时的退路。Claude Code 的别名（`opus`）取同族最新那个模型的档位。目录缓存文件版本升到 2：旧缓存没有档位，会重拉。`portableReasoning()` 只对 `<提供商>:<模型>` 这种 id 生效，订阅和网关的模型还走原来的 `providerOptions.openai`。
 
-**没验证的**：还没有对着真端点跑过一轮带 `reasoning` 的请求；公司网关（LiteLLM）对不认这个参数的模型是丢弃还是 400，不知道——400 的话选「不指定」。
+**本地端点声明**（2026-11-14）：提供商的模型条目可保存 `reasoningLevels`，优先于公共目录，再按引擎能力过滤；未填写时仍查公共目录，空数组表示没有可调档位。它描述该端点实际接受的值，不按模型名称猜测，也不把不支持的档位偷偷映射到别的强度。
+
+**没验证的**：公司网关（LiteLLM）对不认这个参数的模型是丢弃还是 400，不知道——400 的话选「不指定」。
 
 **红点**：侧栏左边那个位置表示「需要你看一眼」。在跑、等审批、等回答，状态持续多久就显示多久；已经停下的（完成、失败、中断）只在未读期间显示，失败的是红点。原来 `error` / `interrupted` 不管读没读都画红点，而状态要到下一轮才会变，所以永远消不掉。
 

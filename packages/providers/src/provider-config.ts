@@ -80,13 +80,12 @@ export interface ProviderModel {
   /** Usable context window in tokens, when the source knew it. */
   contextWindow?: number;
   /**
-   * The reasoning-effort values the catalog lists for this model, in its order.
-   * Empty means the catalog knows the model and it has no effort to set (it does
-   * not reason, or reasons without a knob); absent means nobody said. Catalog
-   * rows carry it; a stored provider's models do not — it is looked up fresh.
+   * The reasoning-effort values this endpoint supports, in its order. A stored
+   * declaration takes precedence over the public catalog, since a local model
+   * or runtime can differ. Empty means no effort control; absent uses the catalog.
    */
   reasoningLevels?: string[];
-  /** The vendor's list price, when the catalog has one. Catalog rows only, like `reasoningLevels`. */
+  /** The vendor's list price, when the catalog has one. Catalog rows only. */
   cost?: ModelCost;
 }
 
@@ -195,14 +194,18 @@ function readModels(value: unknown, where: string): ProviderModel[] {
   const models: ProviderModel[] = [];
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== "object" || entry === null) throw new Error(`${where}.models[${index}] 必须是对象`);
-    const { id, label, contextWindow } = entry as Record<string, unknown>;
+    const { id, label, contextWindow, reasoningLevels } = entry as Record<string, unknown>;
     if (typeof id !== "string" || id.trim() === "") throw new Error(`${where}.models[${index}].id 必须是非空字符串`);
     if (seen.has(id)) continue;
     seen.add(id);
+    if (reasoningLevels !== undefined && (!Array.isArray(reasoningLevels) || reasoningLevels.length > 32 || reasoningLevels.some((level) => typeof level !== "string" || level.trim() === "" || level.length > 64))) {
+      throw new Error(`${where}.models[${index}].reasoningLevels 必须是短字符串数组`);
+    }
     models.push({
       id,
       ...(typeof label === "string" && label.trim() !== "" ? { label: label.trim() } : {}),
       ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
+      ...(Array.isArray(reasoningLevels) ? { reasoningLevels: [...new Set(reasoningLevels.map((level: string) => level.trim()))] } : {}),
     });
   }
   return models;

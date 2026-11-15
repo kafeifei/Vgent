@@ -74,7 +74,7 @@ export function createModelListing(deps: {
               modelKey: `${provider.id}/${model.id}`,
               source: { kind: "provider" as const, id: provider.id, name: provider.name, ...(hasLogo.has(provider.id) ? { logo: provider.id } : {}) },
               ...(listed?.vendor != null ? { vendor: listed.vendor } : {}),
-              ...reasoningFor(engine, listed?.reasoningLevels),
+              ...reasoningFor(engine, model.reasoningLevels ?? listed?.reasoningLevels),
               ...(window != null ? { contextWindow: window } : {}),
               // After the window: Claude Code runs a long-capable model on its standard one.
               ...contextOptionsFor(engine, model.contextWindow, listed?.contextWindow),

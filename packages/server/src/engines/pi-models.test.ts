@@ -74,7 +74,7 @@ describe("Pi Durable 的模型", () => {
     expect(piThinkingLevel("high", { reasoningLevels: [] })).toEqual({ level: "off", reasons: false });
   });
 
-  it("speaks Chat Completions to an OpenAI-compatible provider, with its key and the fields any such endpoint takes", async () => {
+  it.each(["low", "medium", "high", "max"])("sends declared %s effort to an OpenAI-compatible provider without remapping it", async (effort) => {
     const chunk = (delta: object, finish: string | null, usage?: object) =>
       `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 1, model: "big-1", choices: [{ index: 0, delta, finish_reason: finish }], ...(usage != null ? { usage } : {}) })}\n\n`;
     const server = await endpoint(() => ({
@@ -85,7 +85,7 @@ describe("Pi Durable 的模型", () => {
     servers.push(server);
     const plan = planPiModel("acme:big-1", [provider("openai-compatible", `${server.url}/v1/`)]);
 
-    const route = buildPiModelRoute(plan, { reasoningEffort: "medium", contextWindow: undefined, facts: { reasoningLevels: ["low", "medium", "high"] } });
+    const route = buildPiModelRoute(plan, { reasoningEffort: effort, contextWindow: undefined, facts: { reasoningLevels: ["low", "medium", "high", "max"] } });
     const answer = await ask(route);
 
     expect(answer.content).toEqual([expect.objectContaining({ type: "text", text: "hello" })]);
@@ -93,7 +93,7 @@ describe("Pi Durable 的模型", () => {
     const [request] = server.requests;
     expect(request?.path).toBe("/v1/chat/completions");
     expect(request?.headers.authorization).toBe("Bearer sk-acme");
-    expect(request?.body).toMatchObject({ model: "big-1", reasoning_effort: "medium" });
+    expect(request?.body).toMatchObject({ model: "big-1", reasoning_effort: effort });
     // The cap is the endpoint's own, as with the in-house engine; `store` is OpenAI's.
     expect(request?.body).not.toHaveProperty("max_completion_tokens");
     expect(request?.body).not.toHaveProperty("max_tokens");

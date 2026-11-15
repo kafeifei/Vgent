@@ -337,6 +337,18 @@ describe("Pi Durable 引擎 · MCP", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it("starts no server for a 压缩 turn", async () => {
+    const compacting = context("c1", {
+      thread: { id: "task-1", projectId: "p", messages: [{ id: "c1", role: "user", parts: [{ type: "text", text: "/compact" }], metadata: { compactRequested: { at: "now" } } }] },
+    } as unknown as Partial<EngineContext>);
+    const runner = await open(compacting, { mcpServers: [notes()] });
+
+    // Nothing to compact in an empty conversation: the turn says so, and never needed a tool.
+    const { done } = await turn(runner, say("/compact"));
+    await expect(done).rejects.toThrow("没有可压缩的内容");
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("ends a local server when the runner is finished", async () => {
     faux.setResponses([fauxAssistantMessage("Done.")]);
     const runner = await open(context("u1"), { mcpServers: [notes()] });

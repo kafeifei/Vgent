@@ -715,8 +715,10 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   const storage = await openNodeSqliteStorage(join(dir, "session.sqlite"));
   let harness: Harness;
   try {
-    // 设置页的 MCP 服务, connected for this runner. A 计划 turn has none of their tools, so it starts none of them.
-    if (!ctx.planMode && (options.mcpServers?.length ?? 0) > 0) {
+    // 设置页的 MCP 服务, connected for this runner. A 计划 turn has none of their tools and a 压缩 turn asks the model
+    // for nothing but a summary, so neither starts any of them.
+    const wantsTools = !ctx.planMode && !isCompactRequest(ctx.thread.messages.findLast((message) => message.role === "user"));
+    if (wantsTools && (options.mcpServers?.length ?? 0) > 0) {
       mcp = await connectPiMcpServers(options.mcpServers!, {
         log: ctx.log,
         owner: ctx.thread.id,

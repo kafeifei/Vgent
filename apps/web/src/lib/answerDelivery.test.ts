@@ -334,7 +334,7 @@ describe("an answer the server refused", () => {
     // This window has not heard, and says 拒绝 to the card it still shows.
     await here.chat.addToolApprovalResponse({ id: card!, approved: false });
     await vi.waitFor(() => expect(here.errors).toHaveLength(1), { timeout: 15_000 });
-    expect(here.errors[0]).toMatch(/^回答没有送到：线程已在运行/);
+    expect(here.errors[0]).toBe("回答没有送到：这个任务正在运行，等它结束或先停止");
 
     // What it shows is what the record holds: the other window's 允许, not its own 拒绝.
     await vi.waitFor(async () => {

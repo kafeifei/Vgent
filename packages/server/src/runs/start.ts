@@ -143,7 +143,7 @@ export function createTurnStarts(
     const active = runs.get(threadId);
     if (active != null) {
       if (active.stopped) throw new ConflictError("引擎仍在停止，请稍后重试", "thread_stopping");
-      if (!active.hub.closed) throw new ConflictError(`线程已在运行: ${threadId}`, "thread_running");
+      if (!active.hub.closed) throw new ConflictError("这个任务正在运行，等它结束或先停止", "thread_running");
       // The turn is over — the client saw the stream close — and the run is
       // only finishing its bookkeeping. Answering an approval that fast is
       // normal, so wait for the slot instead of rejecting it.

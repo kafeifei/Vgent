@@ -285,6 +285,30 @@ describe.skipIf(!hasGit)("worktree 上限", () => {
     expect(existsSync(second.workspace!.path)).toBe(true);
   });
 
+  it("leaves a task with messages waiting in its queue its files, and takes the next oldest", async () => {
+    const repo = await gitRepo();
+    const dataDir = await tempDir();
+    const app = makeApp(dataDir);
+    await request(app, "/api/settings", { method: "PUT", body: JSON.stringify({ worktreeMaxCount: 2 }) });
+
+    const waiting = await worktreeThread(app, repo);
+    const idle = await worktreeThread(app, repo);
+    // Stopped with a follow-up still lined up: the queue is held, and the task is the oldest.
+    await createThreadStore(dataDir).update(waiting.id, {
+      status: "interrupted",
+      queue: [{ id: "q1", text: "接着做", createdAt: new Date().toISOString(), mode: "queue" }],
+    });
+    const fresh = await worktreeThread(app, repo);
+
+    for (let attempt = 0; attempt < 200 && (await getThread(app, idle.id)).workspace?.reclaimed !== true; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect((await getThread(app, idle.id)).workspace).toMatchObject({ reclaimed: true });
+    expect((await getThread(app, waiting.id)).workspace?.reclaimed).toBeUndefined();
+    expect(existsSync(waiting.workspace!.path)).toBe(true);
+    expect(existsSync(fresh.workspace!.path)).toBe(true);
+  });
+
   it("never reclaims a worktree with uncommitted changes, nor the one just made", async () => {
     const repo = await gitRepo();
     const app = makeApp(await tempDir());

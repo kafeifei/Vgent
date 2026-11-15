@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { CompactionSettings, Harness, ModelRef } from "@earendil-works/pi-durable";
-import { agentInstructionsSection, loadAgentInstructions, loadSkillsIndex, type SkillSummary } from "@vgent/engine";
+import { agentInstructionsSection, loadAgentInstructions, loadSkillsIndex, planModeInstructions, type SkillSummary } from "@vgent/engine";
 import { describeSubscriptionAuth, type ProviderAgent, type ProviderProtocol } from "@vgent/providers";
 import { DEFAULT_ACCOUNT } from "../accounts/spec.js";
 import { EngineUnavailableError } from "../errors.js";
@@ -14,8 +14,8 @@ import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from 
 
 /**
  * 引擎能力表, the Pi Durable row. It asks before a tool runs, takes a message
- * mid-turn and compacts when asked; the rest — questions to the user, plan
- * turns, MCP and memory — it does not have.
+ * mid-turn, compacts when asked and plans read-only; the rest — questions to
+ * the user, MCP and memory — it does not have.
  */
 const DESCRIPTOR: EngineDescriptor = {
   id: "pi",
@@ -23,7 +23,8 @@ const DESCRIPTOR: EngineDescriptor = {
   capabilities: {
     approvals: true,
     askUser: false,
-    planMode: false,
+    // A 计划 turn has `read`, `grep` and `glob` and nothing that writes or runs a command.
+    planMode: true,
     // `/compact` is not a prompt here: the runner starts Pi's own compaction task instead of submitting it.
     compact: true,
     extensions: false,
@@ -59,6 +60,17 @@ const skillsSection = (skills: readonly SkillSummary[]): string =>
   `Available skills — instructions for specific kinds of work. Read a skill's SKILL.md with \`read\` before relying on it, and only when the task matches it.\n${skills
     .map((skill) => `- ${skill.name}: ${skill.description}（${skill.path}）`)
     .join("\n")}`;
+
+/**
+ * What a 计划 turn is told: the plan-document requirements every Plan-capable engine shares, and which tools the
+ * turn has — the preamble above describes four, and three of them are gone for the turn.
+ */
+const PLAN_SECTION: PiPromptSection = {
+  key: "plan-mode",
+  text: `${planModeInstructions({ askTool: false })}
+- In this turn your tools are \`read\`, \`grep\` (search file contents) and \`glob\` (find files and directories by pattern), all inside the working directory. \`bash\`, \`edit\` and \`write\` are not available until the user leaves plan mode.`,
+  tag: false,
+};
 
 /** The prompt's sections, in order. The working directory is its own, so a moved task rewrites one line. */
 async function promptSections(repoPath: string): Promise<PiPromptSection[]> {
@@ -124,6 +136,7 @@ export function createPiEngineFactory(options: PiEngineFactoryOptions = {}): Eng
     async create(ctx: EngineContext): Promise<EngineRunner> {
       const sections = await promptSections(ctx.project.repoPath);
       const hooks = {
+        planSection: PLAN_SECTION,
         ...(options.onHarness != null ? { onHarness: options.onHarness } : {}),
         ...(options.compaction != null ? { compaction: options.compaction } : {}),
       };

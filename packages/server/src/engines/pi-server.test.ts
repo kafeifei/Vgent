@@ -123,7 +123,7 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(engines.at(-1)).toEqual({
       id: "pi",
       label: "Pi Durable",
-      capabilities: { approvals: true, askUser: false, planMode: false, compact: true, extensions: false, steer: true, customProviders: true },
+      capabilities: { approvals: true, askUser: false, planMode: true, compact: true, extensions: false, steer: true, customProviders: true },
       options: {},
     });
   });
@@ -175,6 +175,40 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(done.messages).toHaveLength(2);
     expect(toolParts(done.messages[1])[0]).toMatchObject({ state: "output-available", output: { exitCode: 0 } });
     expect(await readFile(join(dir, "out.txt"), "utf8")).toBe("approved\n");
+  });
+
+  it("plans read-only, leaves the reply as the task's 计划文档, and builds from it in an Agent turn", async () => {
+    await writeFile(join(dir, "port.ts"), "export const PORT = 3000;\n");
+    const planText = "## 计划\n1. 把端口写进 port.txt。";
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("我先看一下。"), fauxToolCall("read", { path: "port.ts" }, { id: "call-1" }), fauxToolCall("write", { path: "port.txt", content: "early" }, { id: "call-2" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage(planText),
+    ]);
+    const app = start();
+    const thread = await task(app);
+    expect((await request(app, `/api/threads/${thread.id}`, { method: "PATCH", body: { mode: "plan" } })).status).toBe(200);
+
+    await chat(app, thread.id, [user("u1", "让端口可配置")]);
+    const planned = await settled(app, thread.id, "idle");
+
+    const cards = toolParts(planned.messages[1]);
+    expect(cards.find((part) => part.toolCallId === "call-1")).toMatchObject({ toolName: "read", state: "output-available" });
+    expect(cards.find((part) => part.toolCallId === "call-2")).toMatchObject({ toolName: "write", state: "output-error" });
+    expect(existsSync(join(dir, "port.txt"))).toBe(false);
+    // The document is the reply after the last tool call, not the narration before it.
+    const saved = (await (await request(app, `/api/threads/${thread.id}/plan`)).json()) as { content: string };
+    expect(saved.content).toBe(planText);
+
+    // Build: the mode goes back to Agent and the document is the next message, as the workbench sends it.
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("write", { path: "port.txt", content: "3000" }, { id: "call-3" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("写好了。"),
+    ]);
+    expect((await request(app, `/api/threads/${thread.id}`, { method: "PATCH", body: { mode: "agent" } })).status).toBe(200);
+    await chat(app, thread.id, [...planned.messages, user("u2", `按下面的计划执行。\n\n${saved.content}`)]);
+    const built = await settled(app, thread.id, "idle");
+    expect(toolParts(built.messages[3])[0]).toMatchObject({ toolName: "write", state: "output-available" });
+    expect(await readFile(join(dir, "port.txt"), "utf8")).toBe("3000");
   });
 
   it("compacts when asked: the request is a marked turn, and its message carries what the log draws the marker from", async () => {

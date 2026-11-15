@@ -56,6 +56,28 @@ const userTexts = (messages: readonly Message[]): string[] =>
   messages.flatMap((message) => (message.role === "user" ? [typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("")] : []));
 const toolResults = (messages: readonly Message[]): string[] =>
   messages.flatMap((message) => (message.role === "toolResult" ? [message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n")] : []));
+/** The tools a request offers the model: what its system messages added and have not taken away since. */
+const offeredTools = (messages: readonly Message[]): string[] => {
+  const names = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    for (const tool of message.toolsAdded ?? []) names.add(tool.name);
+    for (const tool of message.toolsRemoved ?? []) names.delete(tool.name);
+  }
+  return [...names].sort();
+};
+/** The prompt sections in effect for a request, by key. */
+const promptSections = (messages: readonly Message[]): Record<string, string> => {
+  const sections: Record<string, string> = {};
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    for (const [key, text] of Object.entries(message.sections ?? {})) {
+      if (text == null) delete sections[key];
+      else sections[key] = text;
+    }
+  }
+  return sections;
+};
 
 describe("Pi Durable 引擎", () => {
   let root: string;
@@ -518,6 +540,116 @@ describe("Pi Durable 引擎", () => {
       await done;
 
       expect(textOf(parts)).toBe("Continued with users: run the long command");
+    });
+  });
+
+  describe("计划模式", () => {
+    const plan = (messageId: string, extra: Partial<EngineContext> = {}) => context(messageId, { planMode: true, ...extra });
+
+    beforeEach(async () => {
+      await mkdir(join(repo, "src"));
+      await writeFile(join(repo, "src", "port.ts"), "export const PORT = 3000;\n");
+    });
+
+    it("looks and searches, cannot write or run anything even under 完全访问, and ends on the plan", async () => {
+      let tools: string[] = [];
+      let sections: Record<string, string> = {};
+      let results: string[] = [];
+      faux.setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall("glob", { pattern: "**/*.ts" }, { id: "call-1" }), fauxToolCall("grep", { pattern: "PORT" }, { id: "call-2" }), fauxToolCall("read", { path: "src/port.ts" }, { id: "call-3" })],
+          { stopReason: "toolUse" },
+        ),
+        // The model goes for the change anyway, with every tool an Agent turn would have given it.
+        fauxAssistantMessage(
+          [
+            fauxToolCall("write", { path: "out.txt", content: "written" }, { id: "call-4" }),
+            fauxToolCall("bash", { command: "echo ran > ran.txt" }, { id: "call-5" }),
+            fauxToolCall("edit", { path: "src/port.ts", edits: [{ oldText: "3000", newText: "8080" }] }, { id: "call-6" }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        (transcript) => {
+          tools = offeredTools(transcript.messages);
+          sections = promptSections(transcript.messages);
+          results = toolResults(transcript.messages);
+          return fauxAssistantMessage("## 计划\n1. 从环境变量读 PORT。");
+        },
+      ]);
+      const runner = await open(plan("u1", { permissionMode: "allow-all" }));
+
+      const { parts, done } = await turn(runner, say("让端口可配置"));
+      await done;
+
+      // What the model was offered, and told.
+      expect(tools).toEqual(["glob", "grep", "read"]);
+      expect(sections["plan-mode"]).toContain("Plan mode. This turn is read-only");
+      expect(sections["plan-mode"]).toContain("`bash`, `edit` and `write` are not available");
+      // The three that look ran, and their cards read like the in-house tools'.
+      const shown = only(parts, "tool-result");
+      expect(shown.find((part) => part.toolCallId === "call-1")).toMatchObject({ toolName: "glob", input: { pattern: "**/*.ts" }, output: { paths: ["src/port.ts"], truncated: false } });
+      expect(shown.find((part) => part.toolCallId === "call-2")).toMatchObject({ toolName: "grep", output: { matches: [{ file: "src/port.ts", line: 1, text: "export const PORT = 3000;" }], truncated: false } });
+      expect(shown.find((part) => part.toolCallId === "call-3")).toMatchObject({ toolName: "read", output: { content: "export const PORT = 3000;\n" } });
+      expect(results.slice(0, 2)).toEqual(["src/port.ts", "src/port.ts:1: export const PORT = 3000;"]);
+      // The three that change things did not: each came back as an error the model read, and nothing is on disk.
+      const refused = only(parts, "tool-error");
+      expect(refused.map((part) => part.toolCallId).sort()).toEqual(["call-4", "call-5", "call-6"]);
+      for (const part of refused) expect(String(part.error)).toContain("is not available");
+      expect(results.slice(3).every((text) => text.includes("is not available"))).toBe(true);
+      expect(existsSync(join(repo, "out.txt"))).toBe(false);
+      expect(existsSync(join(repo, "ran.txt"))).toBe(false);
+      expect(await readFile(join(repo, "src", "port.ts"), "utf8")).toBe("export const PORT = 3000;\n");
+      // The turn ends on the plan: its last text is what the run manager saves as the task's 计划文档.
+      expect(textOf(parts)).toBe("## 计划\n1. 从环境变量读 PORT。");
+      expect(only(parts, "finish")).toHaveLength(1);
+      expect(only(parts, "tool-approval-request")).toEqual([]);
+    });
+
+    it("gives the tools back, and takes the plan instructions out, when the task leaves the mode", async () => {
+      faux.setResponses([fauxAssistantMessage("## 计划\n1. 写 out.txt。")]);
+      const planning = await open(plan("u1"));
+      await (await turn(planning, say("计划一下"))).done;
+      await planning.finish();
+
+      let tools: string[] = [];
+      let sections: Record<string, string> = {};
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("write", { path: "out.txt", content: "built" }, { id: "call-1" })], { stopReason: "toolUse" }),
+        (transcript) => {
+          tools = offeredTools(transcript.messages);
+          sections = promptSections(transcript.messages);
+          return fauxAssistantMessage("Done.");
+        },
+      ]);
+      const building = await open(context("u2"));
+      const { parts, done } = await turn(building, say("按下面的计划执行。\n\n## 计划\n1. 写 out.txt。"));
+      await done;
+
+      expect(tools).toEqual(["bash", "edit", "read", "write"]);
+      expect(sections).not.toHaveProperty("plan-mode");
+      expect(only(parts, "tool-error")).toEqual([]);
+      expect(await readFile(join(repo, "out.txt"), "utf8")).toBe("built");
+    });
+
+    it("refuses a command an Agent turn had asked for and a restart left waiting", async () => {
+      faux.setResponses([bash("echo ran > ran.txt"), (transcript) => fauxAssistantMessage(`Result: ${toolResults(transcript.messages).join("")}`)]);
+      // An Agent turn under 请求批准 stops on the command's approval; the process dies there.
+      const asking = await open(context("u1", { permissionMode: "allow-reads" }));
+      const asked = await turn(asking, say("run it"));
+      await asked.done;
+      expect(only(asked.parts, "tool-approval-request")).toHaveLength(1);
+      await harnesses[0]!.close(BACKGROUND_CONTEXT);
+
+      // The task is in 计划 by the time it is opened again — under 完全访问, which would have let the command through.
+      const runner = await open(plan("u2", { permissionMode: "allow-all" }));
+      const { parts, done } = await turn(runner, say("先出个计划"));
+      await done;
+
+      expect(only(parts, "tool-approval-request")).toEqual([]);
+      expect(only(parts, "tool-error").map((part) => part.toolCallId)).toEqual(["call-1"]);
+      expect(existsSync(join(repo, "ran.txt"))).toBe(false);
+      // Pi resolves a call against the turn's tools when it is about to run, whenever it was made.
+      expect(textOf(parts)).toContain("Tool bash is not available");
     });
   });
 

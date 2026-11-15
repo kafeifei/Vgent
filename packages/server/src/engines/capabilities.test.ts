@@ -50,7 +50,7 @@ describe("引擎能力表", () => {
     expect(registry.pi.descriptor.capabilities).toEqual({
       approvals: true,
       askUser: false,
-      planMode: false,
+      planMode: true,
       compact: true,
       extensions: false,
       steer: true,

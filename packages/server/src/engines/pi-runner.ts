@@ -8,17 +8,20 @@ import {
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
   defineExtension,
+  defineTool,
   Harness,
   hook,
   LiveDoc,
   section,
   ToolResultEntry,
   ToolTask,
+  type AgentChange,
   type CompactionSettings,
   type ConversationStreamOptions,
   type ConversationView,
   type EntryId,
   type EntryRecord,
+  type JsonObject,
   type LiveState,
   type ModelRef,
   type RunFailure,
@@ -27,13 +30,14 @@ import {
   type SubmissionDraft,
   type ToolDiagnostic,
   type ToolHookCall,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createBashTool, createCodingTools, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { decideApproval } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
-import { commandBaseEnv, isInsideGitMetadata, resolveToolPath } from "@vgent/tools";
-import type { LanguageModelUsage, ModelMessage, TextStreamPart, ToolSet } from "ai";
+import { commandBaseEnv, createCodingTools as createInHouseTools, isInsideGitMetadata, resolveToolPath, type GrepMatch } from "@vgent/tools";
+import { asSchema, type LanguageModelUsage, type ModelMessage, type TextStreamPart, type ToolSet } from "ai";
 import type { CompactionStreamPart } from "../compaction.js";
 import { TurnResumeFailedError } from "../errors.js";
 import { RESTART_RESUME_TEXT } from "../restart.js";
@@ -60,6 +64,8 @@ export interface PiRunnerOptions {
   thinkingLevel: ModelThinkingLevel;
   stream?: ConversationStreamOptions;
   sections: readonly PiPromptSection[];
+  /** What a 计划 turn is told on top of `sections`; it is in the prompt for exactly as long as the task is in that mode. */
+  planSection: PiPromptSection;
   /** Test seam: when Pi compacts and how much it keeps word for word, instead of the package's defaults. */
   compaction?: CompactionSettings;
   /**
@@ -195,6 +201,8 @@ function piToolOutput(name: string, input: Obj, message: ToolResultMessage, diag
   if (name === "write") {
     return { path: input.file_path, ...(typeof input.content === "string" ? { bytes: Buffer.byteLength(input.content, "utf8") } : {}), ...noted };
   }
+  // The in-house tools themselves ran these: their output is already the shape their cards read.
+  if ((name === "grep" || name === "glob") && typeof message.details === "object" && message.details != null) return { ...(message.details as Obj), ...noted };
   return { output: text, ...(message.details != null ? { details: message.details } : {}), ...noted };
 }
 
@@ -205,6 +213,49 @@ function piToolOutput(name: string, input: Obj, message: ToolResultMessage, diag
  */
 let images: Promise<ImageProcessor> | undefined;
 const imageProcessor = (): Promise<ImageProcessor> => (images ??= createNodePhotonImages());
+
+/**
+ * What a 计划 turn may call, as the in-house engine's plan turn has it: tools that look, no shell and nothing that
+ * writes. Everything else is taken out of the conversation's tools for as long as the task is in the mode. Pi
+ * resolves a call against those when it is about to run, so a call to anything else — one the model makes anyway, or
+ * one an Agent turn made and a restart left waiting — ends as `tool_unavailable` without running.
+ */
+const PLAN_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "grep", "glob"]);
+
+/** What the in-house `grep` and `glob` found, as lines the model reads; the cards get the tools' own output. */
+function searchText(name: "grep" | "glob", output: Obj): string {
+  const lines =
+    name === "grep"
+      ? ((output.matches ?? []) as GrepMatch[]).map((match) => `${match.file}:${match.line}: ${match.text}`)
+      : ((output.paths ?? []) as string[]);
+  if (lines.length === 0) return "No matches.";
+  return output.truncated === true ? `${lines.join("\n")}\n[More matches than listed; narrow the search to see the rest.]` : lines.join("\n");
+}
+
+/**
+ * The in-house `grep` and `glob` as Pi tools, for a 计划 turn. Pi searches through `bash`, which that turn does not
+ * have; without these it could open only files it already knew the path of. They stay inside the working directory.
+ */
+async function createSearchTools(cwd: string): Promise<ToolRegistration[]> {
+  const source = createInHouseTools({ workDir: cwd });
+  return Promise.all(
+    (["grep", "glob"] as const).map(async (name) => {
+      const tool = source[name]!;
+      return defineTool({
+        name,
+        description: typeof tool.description === "string" ? tool.description : name,
+        parameters: (await asSchema(tool.inputSchema).jsonSchema) as object,
+        // Reading only: a call cut off by a restart may simply run again.
+        replay: "safe",
+        async execute(args, api, callContext) {
+          const signal = callContext.abortSignal ?? new AbortController().signal;
+          const output = (await tool.execute!(args as never, { toolCallId: api.callId, messages: [], abortSignal: signal, context: undefined })) as Obj;
+          return { output: [{ type: "text", text: searchText(name, output) }], details: output as JsonObject };
+        },
+      }) as ToolRegistration;
+    }),
+  );
+}
 
 /** `allow-edits` lets an edit through by itself only when it lands inside the working directory, outside `.git`. */
 async function isWorkspaceEdit(root: string, input: Obj): Promise<boolean> {
@@ -560,24 +611,37 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
 
   // --- the session ------------------------------------------------------------------
   const registry = createRegistry();
-  registry.install(createCodingTools({ images: await imageProcessor() }));
-  registry.install(
-    defineExtension({
-      name: "vgent",
-      // Pi's `bash` hands a command the whole environment of the process it runs in — here the server's, keys and
-      // all. Same tool, with what the in-house `bash` passes on: `PATH`, `HOME`, `LANG`.
-      tools: [
-        createBashTool({
-          prepare: (execution) => {
-            execution.inheritEnv = false;
-            execution.env = { ...commandBaseEnv(), ...execution.env };
-          },
-        }),
-      ],
-      sections: options.sections.map((entry) => section(entry.key, () => entry.text, { tag: entry.tag !== false })),
-      hooks: [hook(ToolTask, { beforeTool })],
-    }),
-  );
+  const coding = createCodingTools({ images: await imageProcessor() });
+  const host = defineExtension({
+    name: "vgent",
+    // Pi's `bash` hands a command the whole environment of the process it runs in — here the server's, keys and
+    // all. Same tool, with what the in-house `bash` passes on: `PATH`, `HOME`, `LANG`.
+    tools: [
+      createBashTool({
+        prepare: (execution) => {
+          execution.inheritEnv = false;
+          execution.env = { ...commandBaseEnv(), ...execution.env };
+        },
+      }),
+    ],
+    sections: options.sections.map((entry) => section(entry.key, () => entry.text, { tag: entry.tag !== false })),
+    hooks: [hook(ToolTask, { beforeTool })],
+  });
+  // 计划模式, the way the package's own plan-mode example does it: an extension a conversation selects for as long as
+  // it is in the mode, and a tool list cut down to what the mode allows. Pi tells the model about either change as a
+  // change to its system prompt and tools. Here the plan is not a tool's argument: the turn's last reply is, which the
+  // run manager saves as the task's 计划文档, as it does for every engine.
+  const plan = defineExtension({
+    name: "vgent-plan",
+    tools: await createSearchTools(cwd),
+    sections: [section(options.planSection.key, () => options.planSection.text, { tag: options.planSection.tag !== false })],
+  });
+  registry.install(coding);
+  registry.install(host);
+  registry.install(plan);
+  /** What a conversation runs with unless it says otherwise: everything but the plan extension. */
+  const selected = [coding, host];
+  const planTools = [...coding.tools!, ...plan.tools!].filter((tool) => PLAN_TOOL_NAMES.has(tool.name));
 
   const dir = piSessionDir(ctx.dataDir, ctx.thread.id);
   // The session holds the whole transcript, file contents included: private, like the rest of a task's outputs.
@@ -596,6 +660,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
         // Vgent is not pi: no provider is told this traffic is.
         identity: { attribution: null },
         settings: {
+          extensions: selected,
           ...(options.stream != null ? { stream: options.stream } : {}),
           ...(options.compaction != null ? { compaction: options.compaction } : {}),
           // An input queued behind a run that failed is given back rather than left waiting for a next one.
@@ -626,11 +691,17 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     await harness.close(context).catch((error) => ctx.log.warn(`关闭 Pi 会话失败 (thread ${ctx.thread.id})`, error));
   };
 
-  const agent = { model: options.model, thinkingLevel: options.thinkingLevel, cwd };
+  const agent: AgentChange = {
+    model: options.model,
+    thinkingLevel: options.thinkingLevel,
+    cwd,
+    // The mode is the task's and can change between turns: every turn says which one it is in.
+    ...(ctx.planMode ? { extensions: { add: [plan] }, tools: planTools } : { extensions: null, tools: null }),
+  };
   const { root, watch } = await (async () => {
     try {
       const conversation = await harness.root(context, { agent });
-      // The task's model and 推理强度 can change between turns; an existing conversation keeps its own until told.
+      // The task's model, 推理强度 and mode can change between turns; an existing conversation keeps its own until told.
       await conversation.configure(agent, context);
       // Everything already in the transcript is history. A run an earlier process left unfinished continues from here.
       return { root: conversation, watch: await conversation.watch(context, { min: 200, max: 400 }) };

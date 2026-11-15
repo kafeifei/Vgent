@@ -490,6 +490,94 @@ describe("ThreadChats posts only what is new", () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(bodies).toHaveLength(1);
   });
+
+  // The two ends together are in `answerDelivery.test.ts`; these are the edges a real server does not give.
+  const running = () => new Response(new ReadableStream<Uint8Array>(), { status: 200, headers: { "content-type": "text/event-stream" } });
+  const cardState = (chat: { messages: UIMessage[] }) => (chat.messages.at(-1)?.parts.at(-1) as { state?: string } | undefined)?.state;
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+
+  it("takes a 5xx that is not the server's own words for a connection that failed: said, read again, sent once more", async () => {
+    let posts = 0;
+    const { bodies, reads } = chatServer(
+      () => record(at(1), [message("m1"), waiting]),
+      () => (posts++ === 0 ? new Response("<html>Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } }) : running()),
+    );
+    chats.focus(THREAD_ID);
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+
+    await chat.addToolApprovalResponse({ id: "ap1", approved: true });
+    await vi.waitFor(() => expect(bodies).toHaveLength(2));
+
+    expect(errors.map((error) => error.message)).toEqual(["回答没有送到：502，恢复后自动重发"]);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(reads).toHaveLength(2);
+    expect(cardState(chat)).toBe("approval-responded");
+    expect(chat.error).toBeUndefined();
+  });
+
+  it("does not take a request cut on purpose for a failed answer: nothing said, nothing owed", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/stream")) return new Response(null, { status: 204 });
+        if (!url.includes("/api/chat/")) return new Response(JSON.stringify(record(at(1), [message("m1"), waiting])), { status: 200, headers: { "content-type": "application/json" } });
+        bodies.push(String(init?.body));
+        // Never answered: only the abort ends it, as a browser's `fetch` does.
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")), { once: true });
+        });
+      }),
+    );
+    chats.focus(THREAD_ID);
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+
+    await chat.addToolApprovalResponse({ id: "ap1", approved: true });
+    await vi.waitFor(() => expect(bodies).toHaveLength(1));
+    await chat.stop();
+    await vi.waitFor(() => expect(chat.status).toBe("ready"));
+    chats.reconnected();
+    chats.observeThreads([summary("awaiting-approval", at(1), 2)]);
+    await settle();
+
+    expect(errors).toEqual([]);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("forgets the answer it owes with the task: a deleted task's card is not answered on reconnect", async () => {
+    let down = false;
+    const { bodies, reads } = chatServer(
+      () => {
+        if (down) throw new TypeError("Failed to fetch");
+        return record(at(1), [message("m1"), waiting]);
+      },
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+    );
+    chats.focus(THREAD_ID);
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+
+    down = true;
+    await chat.addToolApprovalResponse({ id: "ap1", approved: true });
+    await vi.waitFor(() => expect(errors.map((error) => error.message)).toEqual(["回答没有送到：连不上服务，恢复后自动重发"]));
+    await settle();
+    // The card is the record's again though the record could not be read, and the log says why.
+    expect(cardState(chat)).toBe("approval-requested");
+    expect(chat.error?.message).toBe("回答没有送到：连不上服务，恢复后自动重发");
+    expect(reads).toHaveLength(2);
+
+    chats.forget(THREAD_ID);
+    down = false;
+    chats.reconnected();
+    await settle();
+    expect(bodies).toHaveLength(1);
+    expect(reads).toHaveLength(2);
+  });
 });
 
 describe("transportErrorText", () => {

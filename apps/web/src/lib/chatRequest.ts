@@ -1,4 +1,4 @@
-import { isToolUIPart, type UIMessage } from "ai";
+import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import type { ApprovalAnswer, ChatRequestBody, OutputAnswer, TurnAnswers } from "./types";
 
 /**
@@ -52,4 +52,35 @@ export function turnAnswers(message: UIMessage): TurnAnswers {
     }
   }
   return { messageId: message.id, approvals, outputs };
+}
+
+/** An output still to give, with the name of the tool it answers — which the SDK's `addToolOutput` asks for. */
+export type OpenOutput = OutputAnswer & { tool: string };
+
+/**
+ * What of `answers` a message — the record's last, freshly read — is still
+ * waiting for, or `undefined` when it is not waiting for them any more.
+ *
+ * It is the question a client asks before sending again answers whose request
+ * was lost: are these cards still up? The same reading the server gives them
+ * (`answerOpenTurn`): they belong to this very message; every approval has to
+ * find its card still asking, by the approval's own id, or the turn has moved
+ * on and none of it is sent; an output counts only for a call that waits for
+ * one — the rest of the list is the engine's own, which the record has.
+ *
+ * So an answer cannot land on a card it was not given to: a new card has a new
+ * id, and a card that was answered elsewhere is no longer asking.
+ */
+export function stillOpen(message: UIMessage | undefined, answers: TurnAnswers): { approvals: ApprovalAnswer[]; outputs: OpenOutput[] } | undefined {
+  if (message == null || message.role !== "assistant" || message.id !== answers.messageId) return undefined;
+  const calls = message.parts.filter(isToolUIPart);
+  const asking = new Set(calls.flatMap((part) => (part.state === "approval-requested" ? [part.approval.id] : [])));
+  if (!answers.approvals.every((answer) => asking.has(answer.id))) return undefined;
+  const waiting = new Map(calls.flatMap((part) => (part.state === "input-available" && part.providerExecuted !== true ? [[part.toolCallId, getToolName(part)] as const] : [])));
+  const outputs = answers.outputs.flatMap((answer): OpenOutput[] => {
+    const tool = waiting.get(answer.toolCallId);
+    return tool == null ? [] : [{ ...answer, tool }];
+  });
+  if (answers.approvals.length === 0 && outputs.length === 0) return undefined;
+  return { approvals: answers.approvals, outputs };
 }

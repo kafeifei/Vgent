@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UIMessage } from "ai";
 import { shouldSendAutomatically } from "./autoSend";
-import { chatRequestBody, turnAnswers } from "./chatRequest";
+import { chatRequestBody, stillOpen, turnAnswers } from "./chatRequest";
 
 const user = (id: string, text: string): UIMessage => ({ id, role: "user", parts: [{ type: "text", text }] });
 const assistant = (id: string, ...parts: unknown[]): UIMessage => ({ id, role: "assistant", parts } as unknown as UIMessage);
@@ -78,5 +78,47 @@ describe("turnAnswers", () => {
       const { approvals, outputs } = turnAnswers(message);
       expect(approvals.length + outputs.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("stillOpen", () => {
+  const lost = { messageId: "a1", approvals: [{ id: "ap1", approved: true }], outputs: [] };
+
+  it("is the answers themselves while the message still asks for them", () => {
+    const record = assistant("a1", STEP, bash("c1", "approval-requested", { approval: { id: "ap1" } }));
+    expect(stillOpen(record, lost)).toEqual({ approvals: [{ id: "ap1", approved: true }], outputs: [] });
+  });
+
+  it("is nothing once the card was answered elsewhere, ran, was denied or was closed — whatever the verdict was", () => {
+    const moved = [
+      bash("c1", "approval-responded", { approval: { id: "ap1", approved: true } }),
+      bash("c1", "approval-responded", { approval: { id: "ap1", approved: false } }),
+      bash("c1", "output-available", { approval: { id: "ap1", approved: true }, output: 1 }),
+      bash("c1", "output-denied", { approval: { id: "ap1", approved: false } }),
+      bash("c1", "output-error", { approval: { id: "ap1" }, errorText: "回合被停止" }),
+    ];
+    for (const part of moved) expect(stillOpen(assistant("a1", STEP, part), lost), JSON.stringify(part)).toBeUndefined();
+  });
+
+  it("is nothing for another message, another card, or no assistant message at all", () => {
+    expect(stillOpen(assistant("a2", STEP, bash("c1", "approval-requested", { approval: { id: "ap1" } })), lost)).toBeUndefined();
+    // A new card in the same message: a new approval id, which the old answer does not name.
+    expect(stillOpen(assistant("a1", STEP, bash("c1", "output-available", { output: 1 }), STEP, bash("c2", "approval-requested", { approval: { id: "ap2" } })), lost)).toBeUndefined();
+    expect(stillOpen(user("u2", "换个话题"), lost)).toBeUndefined();
+    expect(stillOpen(undefined, lost)).toBeUndefined();
+  });
+
+  it("drops all of it when one of two approvals is no longer asked for", () => {
+    const both = { messageId: "a1", approvals: [{ id: "ap1", approved: true }, { id: "ap2", approved: false }], outputs: [] };
+    const record = assistant("a1", STEP, bash("c1", "approval-responded", { approval: { id: "ap1", approved: false } }), bash("c2", "approval-requested", { approval: { id: "ap2" } }));
+    expect(stillOpen(record, both)).toBeUndefined();
+  });
+
+  it("keeps the output a question card still waits for, with its tool's name, and none of the engine's own listed beside it", () => {
+    const answers = { messageId: "a1", approvals: [], outputs: [{ toolCallId: "r1", output: "文件内容" }, { toolCallId: "q1", output: { answers: ["蓝色"] } }] };
+    const record = assistant("a1", STEP, { type: "tool-read", toolCallId: "r1", state: "output-available", input: {}, output: "文件内容" }, ask("q1", "input-available"));
+    expect(stillOpen(record, answers)).toEqual({ approvals: [], outputs: [{ toolCallId: "q1", output: { answers: ["蓝色"] }, tool: "askUserQuestions" }] });
+    // Answered elsewhere since: nothing of it is news.
+    expect(stillOpen(assistant("a1", STEP, ask("q1", "output-available", { output: { answers: ["红色"] } })), answers)).toBeUndefined();
   });
 });

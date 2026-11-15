@@ -117,6 +117,11 @@ export function useWorkbench(token: string) {
   useEffect(() => {
     if (state.connected) retryUnsavedDrafts(client);
   }, [client, state.connected]);
+  // And an answer to a card that did not reach it goes out again, once. Declared
+  // after the snapshot's own effect above, so the registry has the tasks as they are now.
+  useEffect(() => {
+    if (state.connected) chats.reconnected();
+  }, [chats, state.connected]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [view, setView] = useState<View>(() => (readThreadFromUrl() == null ? "empty" : "thread"));
   const [left, setLeft] = useState<LeftMode>(() => isNarrowLayout() ? "off" : "on");

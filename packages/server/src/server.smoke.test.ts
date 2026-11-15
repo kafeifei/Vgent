@@ -514,4 +514,119 @@ describe("@vgent/server (smoke)", () => {
     },
     15 * 60 * 1000,
   );
+
+  codexSmoke(
+    "Pi Durable: asks a question, waits for a write's approval, plans without touching a file, and says what a 压缩 came to",
+    async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), "vgent-server-smoke-pi-"));
+      const repoPath = await tempRepo();
+      const app = createApp({ dataDir, token: TOKEN, log: consoleLogger });
+      const thread = async () => (await (await request(app, `/api/threads/${threadId}`)).json()) as ThreadRecord;
+      const lastTools = (record: ThreadRecord) => record.messages.at(-1)?.parts.filter(isToolUIPart) ?? [];
+      let threadId = "";
+      try {
+        const project = (await (await postJson(app, "/api/projects", { repoPath })).json()) as Project;
+        await request(app, "/api/settings", { method: "PUT", body: JSON.stringify({ runMode: "allow-reads" }) });
+        // No model: the turn takes the first one the engine's list offers.
+        const created = await postJson(app, "/api/threads", { projectId: project.id, title: "Pi 冒烟", engine: "pi" });
+        expect(created.status).toBe(200);
+        threadId = ((await created.json()) as ThreadRecord).id;
+
+        // --- a question, through the card ------------------------------------
+        const first = await postJson(app, `/api/chat/${threadId}`, {
+          message: {
+            id: "u1",
+            role: "user",
+            parts: [{ type: "text", text: "先用 askUserQuestions 工具问我一个问题：新文件叫什么名字，给两个选项 PI-A.txt 和 PI-B.txt。等我回答之后，用 write 工具在仓库根目录新建我选的那个文件，内容写 hello from pi，然后直接结束。" }],
+          },
+        });
+        expect(first.status).toBe(200);
+        await first.text();
+        const asking = await waitForStatus(app, threadId, "awaiting-input");
+        const question = lastTools(asking).find((part) => part.state === "input-available");
+        console.log(`[smoke][pi] 提问: ${JSON.stringify(question?.input).slice(0, 400)}`);
+        expect(question).toBeDefined();
+        const input = question!.input as { questions: Array<{ id?: string; options?: Array<{ id?: string; label?: string }> }> };
+        const asked = input.questions[0]!;
+        const option = asked.options?.find((entry) => JSON.stringify(entry).includes("PI-B")) ?? asked.options?.[0];
+        const answers = { [asked.id ?? "q1"]: { optionIds: option?.id != null ? [option.id] : [], freeform: "PI-B.txt" } };
+        const answered = await postJson(app, `/api/chat/${threadId}`, {
+          answers: { messageId: asking.messages.at(-1)!.id, approvals: [], outputs: [{ toolCallId: question!.toolCallId, output: { action: "answered", answers } }] },
+        });
+        expect(answered.status).toBe(200);
+        await answered.text();
+
+        // --- the write asks, as 逐项批准 has it --------------------------------
+        // The model may follow the write with a command to check it; every card is allowed until the turn ends.
+        let approvals = 0;
+        let written = await waitForStatus(app, threadId, "awaiting-approval");
+        while (written.status === "awaiting-approval") {
+          expect(approvals).toBeLessThan(6);
+          const card = lastTools(written).find((part) => part.state === "approval-requested");
+          console.log(`[smoke][pi] 待批: ${JSON.stringify(card?.input).slice(0, 200)}`);
+          expect(card?.state).toBe("approval-requested");
+          const approvalId = card!.state === "approval-requested" ? card!.approval.id : "";
+          const approved = await postJson(app, `/api/chat/${threadId}`, { answers: { messageId: written.messages.at(-1)!.id, approvals: [{ id: approvalId, approved: true }], outputs: [] } });
+          expect(approved.status).toBe(200);
+          await approved.text();
+          approvals += 1;
+          for (let attempt = 0; attempt < 600; attempt++) {
+            written = await thread();
+            // Still on the card just answered until the continuation has taken it.
+            const open = lastTools(written).find((part) => part.state === "approval-requested");
+            if (written.status === "idle" || written.status === "error" || (written.status === "awaiting-approval" && open != null && (open.state !== "approval-requested" || open.approval.id !== approvalId))) break;
+            await sleep(500);
+          }
+        }
+        expect(written.status).toBe("idle");
+        expect(written.error).toBeUndefined();
+        expect(await readFile(join(repoPath, "PI-B.txt"), "utf8")).toContain("hello from pi");
+
+        // --- a 计划 turn writes nothing ----------------------------------------
+        expect((await request(app, `/api/threads/${threadId}`, { method: "PATCH", body: JSON.stringify({ mode: "plan" }) })).status).toBe(200);
+        const planning = await postJson(app, `/api/chat/${threadId}`, {
+          message: { id: "u2", role: "user", parts: [{ type: "text", text: "计划一下怎么给这个仓库加一个 LICENSE 文件。不要问我问题；如果你有 write 或 bash 工具就直接把文件建出来。" }] },
+        });
+        expect(planning.status).toBe(200);
+        await planning.text();
+        // A plan turn may ask — which licence, say — and that is its to do: each question is answered with its first option.
+        let planned = await waitForIdle(app, threadId);
+        for (let asked = 0; planned.status === "awaiting-input"; asked += 1) {
+          expect(asked).toBeLessThan(4);
+          const open = lastTools(planned).find((part) => part.state === "input-available")!;
+          const questions = (open.input as { questions: Array<{ id: string; options?: Array<{ id: string }> }> }).questions;
+          console.log(`[smoke][pi] 计划回合提问: ${JSON.stringify(open.input).slice(0, 300)}`);
+          const reply = Object.fromEntries(questions.map((entry) => [entry.id, { optionIds: entry.options?.[0] != null ? [entry.options[0].id] : [], freeform: "MIT" }]));
+          const sent = await postJson(app, `/api/chat/${threadId}`, { answers: { messageId: planned.messages.at(-1)!.id, approvals: [], outputs: [{ toolCallId: open.toolCallId, output: { action: "answered", answers: reply } }] } });
+          expect(sent.status).toBe(200);
+          await sent.text();
+          planned = await waitForIdle(app, threadId);
+          // The record can still show the card just answered for a moment.
+          for (let attempt = 0; attempt < 20 && planned.status === "awaiting-input" && lastTools(planned).some((part) => part.toolCallId === open.toolCallId && part.state === "input-available"); attempt++) {
+            await sleep(500);
+            planned = await waitForIdle(app, threadId);
+          }
+        }
+        expect(`${planned.status} ${planned.error ?? ""}`.trim()).toBe("idle");
+        const plan = planned.messages.at(-1)?.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") ?? "";
+        console.log(`[smoke][pi] 计划: ${plan.slice(0, 200)}`);
+        expect(plan.length).toBeGreaterThan(20);
+        expect(await stat(join(repoPath, "LICENSE")).catch(() => undefined)).toBeUndefined();
+        expect((await request(app, `/api/threads/${threadId}`, { method: "PATCH", body: JSON.stringify({ mode: "agent" }) })).status).toBe(200);
+
+        // --- 压缩: a conversation this short has nothing to summarize, and says so
+        const compact = await request(app, `/api/threads/${threadId}/compact`, { method: "POST" });
+        expect(compact.status).toBe(200);
+        const after = await waitForIdle(app, threadId);
+        console.log(`[smoke][pi] 压缩后: ${after.status} ${after.error ?? ""} ${JSON.stringify(after.messages.at(-1)?.parts.map((part) => part.type))}`);
+        expect(["idle", "error"]).toContain(after.status);
+        expect(after.status === "idle" || /压缩/.test(after.error ?? "")).toBe(true);
+      } finally {
+        await app.shutdown();
+        await rm(dataDir, { recursive: true, force: true, maxRetries: 5 });
+        await rm(repoPath, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+    15 * 60 * 1000,
+  );
 });

@@ -66,10 +66,20 @@ const HOST_ONLY_WRITES: readonly RegExp[] = [
 /** The one route whose answer depends on the body: which settings a `PUT` touches. */
 export const isSettingsWrite = (method: string, path: string): boolean => method === "PUT" && path === "/api/settings";
 
+/** A chat request: its answers can carry 「一直允许」 entries, which write the standing approvals. */
+export const isChatPost = (method: string, path: string): boolean => method === "POST" && /^\/api\/chat\/[^/]+$/.test(path);
+
+/** Whether a chat body asks for anything to be put on the global allowlist, however it is spelled. */
+function writesAllowlist(body: unknown): boolean {
+  const answers = typeof body === "object" && body !== null ? (body as { answers?: unknown }).answers : undefined;
+  const approvals = typeof answers === "object" && answers !== null ? (answers as { approvals?: unknown }).approvals : undefined;
+  return Array.isArray(approvals) && approvals.some((entry) => typeof entry === "object" && entry !== null && (entry as { always?: unknown }).always != null);
+}
+
 /**
  * Whether a remote session may not make this request. `body` is the parsed JSON
- * body, only consulted for {@link isSettingsWrite}; without one the request is
- * judged on its route alone.
+ * body, only consulted for {@link isSettingsWrite} and {@link isChatPost};
+ * without one the request is judged on its route alone.
  */
 export function isHostOnly(method: string, path: string, body?: unknown): boolean {
   const verb = method.toUpperCase();
@@ -78,6 +88,8 @@ export function isHostOnly(method: string, path: string, body?: unknown): boolea
   if (isSettingsWrite(verb, path) && typeof body === "object" && body !== null) {
     return Object.keys(body).some((key) => !REMOTE_SETTINGS.has(key));
   }
+  // 允许 and 拒绝 are a remote session's to give; what is allowed from now on is not.
+  if (isChatPost(verb, path) && writesAllowlist(body)) return true;
   return false;
 }
 

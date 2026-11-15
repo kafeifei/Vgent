@@ -6,7 +6,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
 import { NotFoundError, UnauthorizedError } from "../errors.js";
-import { carriesSettings, isHostOnly, isSettingsWrite, redactSettingsForRemote, remoteForbidden, REMOTE_REQUEST_HEADER } from "../remote/policy.js";
+import { carriesSettings, isChatPost, isHostOnly, isSettingsWrite, redactSettingsForRemote, remoteForbidden, REMOTE_REQUEST_HEADER } from "../remote/policy.js";
 import { isThreadId } from "../store/threads.js";
 
 /** Local-only listener: anything but a loopback Host header is a DNS-rebinding attempt. */
@@ -49,7 +49,7 @@ export function registerGuards(app: Hono, deps: { token: string }): void {
   app.use("/api/*", async (c, next) => {
     if (c.req.header(REMOTE_REQUEST_HEADER) == null) return next();
     // `c.req.json()` is cached: the handler reads the same body again.
-    const body = isSettingsWrite(c.req.method, c.req.path) ? await c.req.json().catch(() => undefined) : undefined;
+    const body = isSettingsWrite(c.req.method, c.req.path) || isChatPost(c.req.method, c.req.path) ? await c.req.json().catch(() => undefined) : undefined;
     if (isHostOnly(c.req.method, c.req.path, body)) throw remoteForbidden();
     await next();
     // The settings can be read from far away; the secrets an MCP server is

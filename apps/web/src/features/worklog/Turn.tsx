@@ -22,8 +22,8 @@ import { approvalAnchor, isOpenApproval, isOpenQuestion, questionAnchor, turnEnd
 
 export interface TurnActions {
   respondToApproval: (approvalId: string, approved: boolean) => void;
-  /** Approve this call and add these entries to the global allowlist. */
-  alwaysAllow: (approvalId: string, entries: string[]) => void;
+  /** Approve this call and add these entries to the global allowlist. Absent where the list is not this page's to write (a remote session). */
+  alwaysAllow?: (approvalId: string, entries: string[]) => void;
   answerQuestions: (toolCallId: string, output: AskUserQuestionsOutput) => void;
   openFile: (file: string) => void;
   /** A click on a tool row: the call opened where it belongs (终端, 文件, or a detail view). */
@@ -482,7 +482,7 @@ const BlockView = memo(function BlockView({
         id={approvalAnchor(part.toolCallId)}
         allowlist={allowlist}
         onRespond={(approved) => actions.respondToApproval(part.approval.id, approved)}
-        onAlwaysAllow={(entries) => actions.alwaysAllow(part.approval.id, entries)}
+        {...(actions.alwaysAllow != null ? { onAlwaysAllow: (entries: string[]) => actions.alwaysAllow?.(part.approval.id, entries) } : {})}
       />
     );
   }

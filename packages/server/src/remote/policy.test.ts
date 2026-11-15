@@ -46,6 +46,18 @@ describe("isHostOnly", () => {
     }
   });
 
+  it("lets a remote session answer an approval, but not say what is allowed from now on", () => {
+    const answers = (approval: object) => ({ answers: { messageId: "a1", approvals: [approval], outputs: [] } });
+    expect(isHostOnly("POST", "/api/chat/abc", { message: { id: "u1", role: "user", parts: [] } })).toBe(false);
+    expect(isHostOnly("POST", "/api/chat/abc", answers({ id: "ap", approved: true }))).toBe(false);
+    expect(isHostOnly("POST", "/api/chat/abc", answers({ id: "ap", approved: false }))).toBe(false);
+    expect(isHostOnly("POST", "/api/chat/abc", answers({ id: "ap", approved: true, always: ["bash(ls)"] }))).toBe(true);
+    // Refused on the field being there at all, not on what the route would make of it.
+    expect(isHostOnly("POST", "/api/chat/abc", answers({ id: "ap", approved: true, always: [] }))).toBe(true);
+    expect(isHostOnly("POST", "/api/chat/abc", answers({ id: "ap", approved: false, always: "bash" }))).toBe(true);
+    expect(isHostOnly("POST", "/api/chat/abc/stop", answers({ id: "ap", approved: true, always: ["bash(ls)"] }))).toBe(false);
+  });
+
   it("lets a remote session see which accounts there are, and leaves signing in, out and switching at the machine", () => {
     expect(isHostOnly("GET", "/api/accounts")).toBe(false);
     for (const [method, path] of [

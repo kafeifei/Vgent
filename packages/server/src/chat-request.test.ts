@@ -518,6 +518,37 @@ describe("POST /api/chat — only what is new", () => {
     expect(() => readChatRequest({ answers: { messageId: "a1", approvals: [{ id: "ap", approved: true, always: "bash" }] } })).toThrowError(expect.objectContaining({ code: "invalid_answers" }));
   });
 
+  it("一直允许 from a remote session is refused whole: nothing on the list, the card still up", async () => {
+    const { app, thread } = await fixture();
+    await chat(app, thread.id, { message: user("u1", "[审批] 跑一下") });
+    const parked = await settled(app, thread.id, "awaiting-approval");
+    const allowlist = async () => ((await (await request(app, "/api/settings")).json()) as { allowlist: string[] }).allowlist;
+    const before = await allowlist();
+    const body = approve(parked) as { answers: TurnAnswers };
+    const always = { answers: { ...body.answers, approvals: body.answers.approvals.map((answer) => ({ ...answer, always: ["bash(echo)"] })) } };
+
+    const refused = await app.app.request(`${ORIGIN}/api/chat/${thread.id}`, {
+      method: "POST",
+      headers: { "x-vgent-token": TOKEN, "x-vgent-remote": "1", "content-type": "application/json" },
+      body: JSON.stringify(always),
+    });
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("remote_forbidden");
+    expect(await allowlist()).toEqual(before);
+    expect(lastTool(await getThread(app, thread.id))).toMatchObject({ state: "approval-requested" });
+
+    // The plain 允许 is the remote session's to give.
+    const allowed = await app.app.request(`${ORIGIN}/api/chat/${thread.id}`, {
+      method: "POST",
+      headers: { "x-vgent-token": TOKEN, "x-vgent-remote": "1", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(allowed.status).toBe(200);
+    await allowed.body?.cancel();
+    expect(lastTool(await settled(app, thread.id, "idle"))).toMatchObject({ state: "output-available" });
+    expect(await allowlist()).toEqual(before);
+  });
+
   it("a question card: the choices go as an output, and nothing else the client lists is taken", async () => {
     const { app, engine, thread } = await fixture();
     await chat(app, thread.id, { message: user("u1", "[提问] 先读再问") });

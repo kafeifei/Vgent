@@ -209,10 +209,15 @@ function ThreadChatView({
         actions.allowAlways(thread.id, id);
         void addToolApprovalResponse({ id, approved });
       },
-      alwaysAllow: (id, entries) => {
-        actions.allowAlways(thread.id, id, entries);
-        void addToolApprovalResponse({ id, approved: true });
-      },
+      // The standing approvals are the host's: a remote page answers the card and nothing more.
+      ...(client.remoteSession
+        ? {}
+        : {
+            alwaysAllow: (id: string, entries: string[]) => {
+              actions.allowAlways(thread.id, id, entries);
+              void addToolApprovalResponse({ id, approved: true });
+            },
+          }),
       answerQuestions: (toolCallId, output) => void addToolOutput({ tool: "askUserQuestions", toolCallId, output }),
       openFile,
       inspect: (part) => {
@@ -227,7 +232,7 @@ function ThreadChatView({
       sendSteer: (itemId, interrupt) => actions.sendQueued(thread.id, itemId, { interrupt }),
       openSummary: actions.openSummary,
     }),
-    [actions, addToolApprovalResponse, addToolOutput, openFile, restoreCheckpoint, thread.id],
+    [actions, addToolApprovalResponse, addToolOutput, client.remoteSession, openFile, restoreCheckpoint, thread.id],
   );
 
   // 「一直允许」 is answered by the server (`answerAllowlisted`, and each engine's

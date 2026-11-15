@@ -38,11 +38,11 @@ export function ApprovalCard({
   /** The global 「一直允许」 list, so the offer only names what is still missing. */
   allowlist: readonly string[];
   onRespond: (approved: boolean) => void;
-  /** Approves this call *and* adds these entries to the global allowlist. */
-  onAlwaysAllow: (entries: string[]) => void;
+  /** Approves this call *and* adds these entries to the global allowlist. Without it there is no such button. */
+  onAlwaysAllow?: (entries: string[]) => void;
 }) {
   const display = describeTool(part);
-  const offer = alwaysAllowOffer(getToolName(part), part.input, allowlist);
+  const offer = onAlwaysAllow == null ? null : alwaysAllowOffer(getToolName(part), part.input, allowlist);
   const input = part.input as Record<string, unknown> | undefined;
   const command = field(input, "command");
   const cwd = field(input, "cwd");
@@ -90,7 +90,7 @@ export function ApprovalCard({
           {offer != null && (
             <button
               type="button"
-              onClick={() => onAlwaysAllow(offer.entries)}
+              onClick={() => onAlwaysAllow?.(offer.entries)}
               title="以后所有任务都不再询问这个工具，可在设置里撤销"
               className="inline-flex h-xl items-center rounded-md border border-border bg-bg-elevated px-sm text-fg text-xs hover:border-border-strong hover:bg-bg-hover"
             >

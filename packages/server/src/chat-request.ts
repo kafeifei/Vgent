@@ -145,13 +145,13 @@ const awaitsOutput = (part: ToolPart): boolean => part.state === "input-availabl
  * (`readyToContinue`). Otherwise the request is stale too — nothing in it was
  * news, and what the record is waiting for is something else.
  *
- * `whole` is the one exception, for a client that posted the whole
- * conversation: with nothing to apply its turn starts all the same, from the
- * record as it stands, as it did before answers were read out of the message
- * (then, the posted copy took the stored one's place first). Nothing of the
- * record changes, so there is nothing here to refuse.
+ * That holds for a client that posted the whole conversation as well (the
+ * answers are then the ones `answersIn` read off its last message). Until
+ * 2026-11-14 such a request was let through with nothing to apply, and a turn
+ * started from the record as it stood — on a conversation that was over, a
+ * model call nobody asked for.
  */
-export function answerOpenTurn(stored: readonly UIMessage[], answers: TurnAnswers, options: { whole?: boolean } = {}): UIMessage[] {
+export function answerOpenTurn(stored: readonly UIMessage[], answers: TurnAnswers): UIMessage[] {
   const last = stored.at(-1);
   if (last == null || last.role !== "assistant" || last.id !== answers.messageId) throw new ContinuationStaleError();
 
@@ -185,7 +185,7 @@ export function answerOpenTurn(stored: readonly UIMessage[], answers: TurnAnswer
   if (approvals.size > 0) throw new ContinuationStaleError();
 
   const answered: UIMessage = { ...last, parts };
-  if (applied === 0 && options.whole !== true && !readyToContinue(answered)) throw new ContinuationStaleError();
+  if (applied === 0 && !readyToContinue(answered)) throw new ContinuationStaleError();
   return [...stored.slice(0, -1), answered];
 }
 

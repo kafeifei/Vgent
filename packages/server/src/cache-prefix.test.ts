@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isToolUIPart, type UIMessage } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, expect, it } from "vitest";
+import type { ChatRequest } from "./chat-request.js";
 import { createEngineRegistry } from "./engines/registry.js";
 import { createVgentEngineFactory } from "./engines/vgent.js";
 import { createQueueStore } from "./queue.js";
@@ -136,11 +138,14 @@ async function fixture(provider: string) {
     registry: createEngineRegistry({ vgent: createVgentEngineFactory({ model: script.model }) }),
   });
 
-  /** One turn: `messages` defaults to the stored history plus a new user message. */
-  const turn = async (text: string | undefined, steps: Step[], messages?: UIMessage[]) => {
+  /** One turn: a new user message, or `request` — the answers to what the last turn stopped on. */
+  const turn = async (text: string | undefined, steps: Step[], request?: ChatRequest) => {
     script.steps.push(...steps);
     const stored = (await threads.get(thread.id))!.messages;
-    const input = messages ?? [...stored, { id: `u${stored.length}`, role: "user" as const, parts: [{ type: "text" as const, text: text! }] }];
+    const input: ChatRequest = request ?? {
+      kind: "prompt",
+      message: { id: `u${stored.length}`, role: "user", parts: [{ type: "text", text: text! }] } satisfies UIMessage,
+    };
     const hub = await runs.start(thread.id, input);
     for await (const _ of hub.subscribe()) {
       /* drain */
@@ -215,17 +220,32 @@ for (const provider of ["codex-subscription.responses", "anthropic.messages"]) {
 
       // An approval: the turn parks on it, the answer continues it.
       await f.settings.update({ runMode: "allow-reads" });
-      const parked = await f.turn("Write c.txt.", [{ tool: "write", input: { path: "c.txt", content: "gamma\n" } }]);
+      const parked = await f.turn("Write c.txt.", [{ tool: "write", input: { file_path: "c.txt", content: "gamma\n" } }]);
+      // Really parked: the record waits on this one card, and nothing is written yet.
+      // (The in-house engine keeps no session, so the record is all there is of the parked turn.)
+      expect(parked.status).toBe("awaiting-approval");
       const last = parked.messages.at(-1)!;
-      const approved = {
-        ...last,
-        parts: last.parts.map((part) =>
-          isToolUIPart(part) && part.state === "approval-requested"
-            ? { ...part, state: "approval-responded", approval: { ...part.approval, approved: true } }
-            : part,
-        ),
-      } as UIMessage;
-      await f.turn(undefined, [{ text: "Wrote it." }], [...parked.messages.slice(0, -1), approved]);
+      const cards = last.parts.filter(isToolUIPart).filter((part) => part.state === "approval-requested");
+      expect(cards.map((part) => part.type)).toEqual(["tool-write"]);
+      const card = cards[0]!;
+      const approvalId = card.approval.id;
+      expect(approvalId).toEqual(expect.any(String));
+      expect(existsSync(join(f.repoPath, "c.txt"))).toBe(false);
+      const requests = f.script.calls.length;
+      // The answer as a client gives it: this approval, by its id. Answers that
+      // are not what the turn waits for are refused, so this cannot quietly
+      // become a turn of its own.
+      const answered = await f.turn(undefined, [{ text: "Wrote it." }], {
+        kind: "answers",
+        answers: { messageId: last.id, approvals: [{ id: approvalId, approved: true }], outputs: [] },
+      });
+      expect(answered.status).toBe("idle");
+      expect(await readFile(join(f.repoPath, "c.txt"), "utf8")).toBe("gamma\n");
+      expect(answered.messages.flatMap((message) => message.parts).filter(isToolUIPart).find((part) => part.toolCallId === card.toolCallId))
+        .toMatchObject({ state: "output-available", approval: { id: approvalId, approved: true } });
+      // One request more, and it is the parked one carried on: it ends with the write's result.
+      expect(f.script.calls).toHaveLength(requests + 1);
+      expect(JSON.stringify(f.script.calls.at(-1)!.prompt.at(-1))).toContain(card.toolCallId);
       await f.turn("Done?", [{ text: "Yes." }]);
 
       expect(f.breaks()).toEqual([]);

@@ -63,8 +63,8 @@ export function createTurnStarts(
     request: ChatRequest,
     host: boolean,
   ): Promise<{ prompt: UIMessage } | { continued: UIMessage[] }> => {
-    const continueWith = async (answers: Parameters<typeof answerOpenTurn>[1], whole = false): Promise<{ continued: UIMessage[] }> => {
-      const continued = answerOpenTurn(thread.messages, answers, { whole });
+    const continueWith = async (answers: Parameters<typeof answerOpenTurn>[1]): Promise<{ continued: UIMessage[] }> => {
+      const continued = answerOpenTurn(thread.messages, answers);
       // The answered message is the record's own plus what the client gave;
       // it is checked the way the copy a client used to post was.
       const answered = withToolInputs(continued.slice(-1));
@@ -87,7 +87,9 @@ export function createTurnStarts(
     }
     const last = result.data.at(-1);
     if (last == null) throw new BadRequestError("消息为空", "invalid_messages");
-    if (last.role === "assistant" && request.kind === "history") return continueWith(answersIn(last), true);
+    // Held to the record like `answers`: a posted copy that carries nothing the
+    // turn waits for is stale, it does not open a turn of its own.
+    if (last.role === "assistant" && request.kind === "history") return continueWith(answersIn(last));
     if (last.role !== "user") throw new BadRequestError("新消息必须是用户消息", "invalid_messages");
     const position = thread.messages.findIndex((message) => message.id === last.id);
     const unanswered = position === thread.messages.length - 1 && thread.messages[position]?.role === "user";

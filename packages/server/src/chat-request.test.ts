@@ -155,11 +155,12 @@ describe("answerOpenTurn", () => {
     expect(answerOpenTurn(ready, answers("a1", { outputs: [{ toolCallId: "r1", output: "内容" }] }))).toEqual(ready);
   });
 
-  it("lets a whole-conversation request start its turn with nothing to apply, changing nothing", () => {
+  it("is as stale for a whole-conversation request: what `answersIn` reads off a finished message opens no turn", () => {
     const over = [user("u1", "问"), assistant("a1", STEP, { type: "text", text: "答完了" })];
-    expect(answerOpenTurn(over, answers("a1"), { whole: true })).toEqual(over);
-    // Still only on the last message, and still no verdict against the record.
-    expect(() => answerOpenTurn([...over, user("u2", "再问")], answers("a1"), { whole: true })).toThrowError(expect.objectContaining(stale));
+    expect(() => answerOpenTurn(over, answersIn(over.at(-1)!))).toThrowError(expect.objectContaining(stale));
+    // A call that failed validation and was reported back, then a closing step: over, too.
+    const failed = [user("u1", "写"), assistant("a1", STEP, { type: "tool-write", toolCallId: "w1", state: "output-error", input: { path: "c.txt" }, errorText: "Invalid input" }, STEP, { type: "text", text: "done" })];
+    expect(() => answerOpenTurn(failed, answersIn(failed.at(-1)!))).toThrowError(expect.objectContaining(stale));
   });
 });
 
@@ -719,6 +720,22 @@ describe("POST /api/chat — the whole conversation, as an older client posts it
     expect(record.messages.filter((message) => message.role === "user").map((message) => message.id)).toEqual(["u1", "u2", "u3"]);
     expect(record.messages.slice(0, 2).map((message) => message.id)).toEqual(first.messages.map((message) => message.id));
     expect(engine.runners).toEqual([1, 2, 2, 3]);
+  });
+
+  it("refuses a conversation that ends in an assistant message nothing waits on, as it refuses the same `answers`", async () => {
+    const { app, engine, thread } = await fixture();
+    await chat(app, thread.id, { message: user("u1", "第一轮") });
+    const before = await settled(app, thread.id, "idle");
+
+    // The turn is over. Neither form has anything for it, and neither opens a new one.
+    expect(await chat(app, thread.id, { answers: answers(before.messages.at(-1)!.id) })).toEqual(stale);
+    expect(await chat(app, thread.id, { messages: before.messages })).toEqual(stale);
+
+    const record = await getThread(app, thread.id);
+    expect(record.status).toBe("idle");
+    expect(record.messages).toEqual(before.messages);
+    expect(record.updatedAt).toBe(before.updatedAt);
+    expect(engine.seen).toHaveLength(1);
   });
 
   it("validates the posted conversation as before", async () => {

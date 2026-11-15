@@ -30,6 +30,14 @@ describe("local runner output limit", () => {
     expect(size).toBeLessThanOrEqual(limit);
   });
 
+  it("keeps a character that straddles two chunks of the pipe whole", async () => {
+    const runner = createLocalRunner(dir);
+    // 90 KB of three-byte characters: more than one pipe buffer, and not a multiple of it.
+    const result = await runner.run({ command: `node -e "process.stdout.write('中'.repeat(30000))"` });
+    expect(result.stdout).not.toContain("\uFFFD");
+    expect(result.stdout).toBe("中".repeat(30000));
+  });
+
   it("also stops a runaway command that has no storage directory", async () => {
     const runner = createLocalRunner(dir);
     // No file to fill, but the in-memory view and the CPU are just as unbounded: the default limit applies.

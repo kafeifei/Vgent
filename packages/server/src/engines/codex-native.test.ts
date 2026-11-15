@@ -1,3 +1,7 @@
+import { mkdirSync } from "node:fs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexNotification, CodexRequest } from "./codex-app-server.js";
 import type { EngineContext } from "./registry.js";
@@ -198,6 +202,46 @@ describe("native approvals", () => {
     await runner.destroy();
     expect(protocol.close).toHaveBeenCalledOnce();
     expect(protocol.respond).not.toHaveBeenCalled();
+  });
+
+  it("lets a patch through by itself only where the mode or the list reaches: never into .git or out of the workspace, and a setup config only when edit is listed", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "vgent-codex-patch-")));
+    try {
+      // `mkdir` of `node:fs/promises` is mocked for this file.
+      mkdirSync(join(root, ".vgent"));
+      mkdirSync(join(root, ".git"));
+      /** Whether a patch to `path` is accepted without a card, under this mode and list. */
+      const accepted = async (path: string, extra: Partial<EngineContext>): Promise<boolean> => {
+        protocol.respond.mockClear();
+        const runner = await createNativeCodexRunner(approvalContext({ project: { repoPath: root } as EngineContext["project"], ...extra }), {});
+        try {
+          const current = await runner.stream({ messages: prompt, abortSignal: signal() });
+          const changes = [{ path, kind: { type: "update" }, diff: "x" }];
+          protocol.notify!({ method: "item/started", params: { threadId: "thread", item: { type: "fileChange", id: "patch", changes } } });
+          protocol.onRequest!({ id: 1, method: "item/fileChange/requestApproval", params: { threadId: "thread", itemId: "patch" } });
+          void current;
+          // The decision reads the disk; a card would have closed the stream instead.
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return protocol.respond.mock.calls.some(([, result]) => (result as { decision?: string }).decision === "accept");
+        } finally { await runner.destroy(); }
+      };
+      const edits = { permissionMode: "allow-edits" } as Partial<EngineContext>;
+      const listed = { permissionMode: "allow-reads", alwaysAllow: ["edit"] } as Partial<EngineContext>;
+
+      expect(await accepted(join(root, "a.txt"), edits)).toBe(true);
+      // Its commands run unattended when the next worktree is made: the mode asks, as the in-house edit does.
+      expect(await accepted(join(root, ".vgent", "worktrees.json"), edits)).toBe(false);
+      expect(await accepted(join(root, ".VGENT", "worktrees.json"), edits)).toBe(false);
+      expect(await accepted(join(root, ".git", "config"), edits)).toBe(false);
+
+      expect(await accepted(join(root, "a.txt"), listed)).toBe(true);
+      expect(await accepted(join(root, ".vgent", "worktrees.json"), listed)).toBe(true);
+      // 「一直允许 edit」 is about the task's files, not about what git runs or the rest of the machine.
+      expect(await accepted(join(root, ".git", "config"), listed)).toBe(false);
+      expect(await accepted(join(tmpdir(), "elsewhere.txt"), listed)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each([true, false])("grants only the requested extra permissions for the current turn (%s)", async (approved) => {

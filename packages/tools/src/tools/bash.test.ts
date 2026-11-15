@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLocalRunner } from "../local-runner.js";
 import { resolveToolPath } from "../paths.js";
+import { createStreamingBashTool } from "../streaming-bash.js";
 import { createBashTool } from "./bash.js";
 
 describe("bash tool", () => {
@@ -64,6 +66,27 @@ describe("bash tool", () => {
     expect(result.stderr).toContain("timed out after 300ms");
     expect(result.durationMs).toBeLessThan(4_000);
   }, 10_000);
+
+  it("returns it through the streaming tool too, which is the one the engine runs", async () => {
+    const tool = createStreamingBashTool({ runner: createLocalRunner(workDir), workDir, resolveDir: (p) => resolveToolPath(workDir, p), maxOutputChars: 30_000 });
+    const outputs: Array<{ exitCode?: number; stdout?: string; stderr?: string }> = [];
+    const run = tool.execute!({ command: "echo started; sleep 5", timeout_ms: 300 }, { toolCallId: "t1", messages: [] } as any) as AsyncIterable<{ exitCode?: number; stdout?: string; stderr?: string }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    for await (const output of run) outputs.push(output);
+    const last = outputs.at(-1)!;
+    expect(last.exitCode).toBe(124);
+    expect(last.stdout).toContain("started");
+  }, 10_000);
+
+  it("does not take a directory laid out like a bare repository for one: its config names programs git would run", async () => {
+    const fake = join(workDir, "x");
+    await mkdir(join(fake, "objects"), { recursive: true });
+    await mkdir(join(fake, "refs"), { recursive: true });
+    await writeFile(join(fake, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(fake, "config"), `[core]\n\tbare = true\n[diff]\n\texternal = touch ${join(workDir, "ran")} #\n`);
+    const result = await makeTool().execute!({ command: "git diff --no-index HEAD config", working_directory: "x" }, { toolCallId: "t1", messages: [] } as any); // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(result.exitCode).not.toBe(127);
+    expect(existsSync(join(workDir, "ran"))).toBe(false);
+  });
 
   it("still throws when the caller stops the command", async () => {
     const controller = new AbortController();

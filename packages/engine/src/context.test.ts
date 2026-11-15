@@ -56,6 +56,32 @@ const paired = (messages: ModelMessage[]) => {
 };
 
 describe("fitContext", () => {
+  it("cuts at the request just sent when the history before it was already near the budget", async () => {
+    const model = summarizer();
+    // One long turn that fit, by a little; then the next message arrives, and with it the history does not.
+    const before = [...longTurn("Refactor the parser.", 4, 7_000), { role: "assistant" as const, content: "Done." }];
+    const messages: ModelMessage[] = [...before, { role: "user", content: "Now add tests. ".repeat(120) }];
+    expect(estimateTokens(before)).toBeLessThan(10_000);
+    expect(estimateTokens(messages)).toBeGreaterThan(10_000);
+
+    const { messages: result } = await fitContext({ model, messages, budget: 10_000 });
+    // The new request is kept word for word, behind a summary of what came before.
+    expect(result.at(-1)).toEqual(messages.at(-1));
+    expect(JSON.stringify(result[0])).toContain("Continuation summary");
+    expect(estimateTokens(result)).toBeLessThan(10_000);
+    expect(paired(result)).toBe(true);
+
+    // And on the turn's first step, with one call and its result behind the request.
+    const stepped: ModelMessage[] = [
+      ...messages,
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "n1", toolName: "read", input: { path: "p.ts" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "n1", toolName: "read", output: { type: "text", value: "x".repeat(2_000) } }] },
+    ];
+    const { messages: again } = await fitContext({ model, messages: stepped, budget: 10_000 });
+    expect(again.slice(-3)).toEqual(stepped.slice(-3));
+    expect(paired(again)).toBe(true);
+  });
+
   it("summarizes the earlier steps of a single long turn, keeping its request word for word", async () => {
     const model = summarizer();
     const messages = longTurn("改 Provider 的全选开关，别动我的改动。", 8, 16_000);

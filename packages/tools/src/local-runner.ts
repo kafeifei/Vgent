@@ -11,6 +11,7 @@
  * command, and anything it left running in its group after it returned, is
  * killed when this process goes away.
  */
+import { StringDecoder } from "node:string_decoder";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { Transform } from "node:stream";
@@ -80,6 +81,16 @@ export function commandBaseEnv(): Record<string, string> {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  // A directory laid out like a bare repository (`HEAD`, `config`, `objects/`,
+  // `refs/`) is one git takes for a repository when run inside it — and its
+  // `config` then names programs git runs (`diff.external`, `core.fsmonitor`).
+  // None of those files is under a `.git`, so the write guard does not see
+  // them, and `git diff` is on the read-only list: two un-asked steps to
+  // running anything. Git is told to use a bare repository only when pointed
+  // at one (`--git-dir`, `GIT_DIR`), which a command has to say out loud.
+  env.GIT_CONFIG_COUNT = "1";
+  env.GIT_CONFIG_KEY_0 = "safe.bareRepository";
+  env.GIT_CONFIG_VALUE_0 = "explicit";
   return env;
 }
 
@@ -172,10 +183,14 @@ async function runLocal(
       else killTimer?.unref();
     };
 
+    // A multi-byte character can straddle two chunks of a pipe; decoded chunk by
+    // chunk, each half comes out as U+FFFD.
+    const stdoutText = new StringDecoder("utf8");
+    const stderrText = new StringDecoder("utf8");
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxOutputBytes) limitOutput();
-      const view = truncateKeepingEnds(stdout + chunk.toString("utf8"), viewChars);
+      const view = truncateKeepingEnds(stdout + stdoutText.write(chunk), viewChars);
       stdout = view.text;
       outputTruncated ||= view.truncated;
       options.onOutput?.({ stdout, stderr });
@@ -183,7 +198,7 @@ async function runLocal(
     child.stderr.on("data", (chunk: Buffer) => {
       stderrBytes += chunk.length;
       if (stderrBytes > maxOutputBytes) limitOutput();
-      const view = truncateKeepingEnds(stderr + chunk.toString("utf8"), viewChars);
+      const view = truncateKeepingEnds(stderr + stderrText.write(chunk), viewChars);
       stderr = view.text;
       outputTruncated ||= view.truncated;
       options.onOutput?.({ stdout, stderr });

@@ -205,6 +205,13 @@ const COMMAND_WRAPPERS = new Set([
 ]);
 
 /**
+ * Words of the shell's own grammar. The lexical split turns `if a; then b; fi`
+ * into segments that begin with them, and what follows one is the command: an
+ * entry naming `then` would pre-approve whatever comes after it.
+ */
+const SHELL_KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "coproc", "in"]);
+
+/**
  * Splits a command line on the shell operators that start a new command
  * (`;`, `&&`, `||`, `|`, `&`). Every resulting segment has to be covered on its
  * own, so `cat x; rm -rf /` cannot ride in on `cat`'s back.
@@ -242,7 +249,9 @@ export function segmentCommand(segment: string): string | undefined {
   // `FOO=1 cmd`: the assignment changes what `cmd` does, and neither word is
   // honestly「the command」.
   if (head.includes("=")) return undefined;
-  if (COMMAND_WRAPPERS.has(head)) return undefined;
+  // By its last path component: `/usr/bin/env rm` is `env rm`.
+  const program = head.slice(head.lastIndexOf("/") + 1);
+  if (COMMAND_WRAPPERS.has(program) || SHELL_KEYWORDS.has(program)) return undefined;
   if (!COMPOSITE_HEADS.has(head)) return head;
   // `git` with no sub-command, `git -C x status`: nothing to name honestly, so
   // this segment always asks and is never offered as an entry.

@@ -89,6 +89,10 @@ export class CodexAppServer {
       for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
       this.#pending.clear();
     });
+    // A write to a process that has just gone fails on the stream, not on the
+    // call: without a listener that `EPIPE` is an uncaught error, and takes the
+    // server down with the turn. `close` above is what ends the turn.
+    this.#child.stdin.on("error", () => {});
     this.#child.stdout.setEncoding("utf8");
     this.#child.stdout.on("data", (chunk: string) => this.#read(chunk));
     // stderr may contain runtime diagnostics or request details. It is never

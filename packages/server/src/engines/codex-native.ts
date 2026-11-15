@@ -1,3 +1,4 @@
+import { isWorktreeSetupPath } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import { realpath } from "node:fs/promises";
 import { isInsideGitMetadata, resolveToolPath } from "@vgent/tools";
@@ -106,8 +107,14 @@ function toolName(type: string): string {
 
 /** `untrusted` asks for every patch, even in workspace-write mode. Only
  * automatically approve a complete patch whose source and move targets stay
- * in this workspace; unresolved paths still go to the human. */
-async function isWorkspaceEdit(root: string, input: unknown): Promise<boolean> {
+ * in this workspace; unresolved paths still go to the human.
+ *
+ * `setup` says whether a worktree setup config may be among them. The run mode
+ * does not let one through — its commands run unattended when the next
+ * worktree is made, which is the in-house `edit`'s rule too — while an `edit`
+ * the user put on the 「一直允许」 list does, as it does there. Nothing lets a
+ * patch into `.git` or out of the workspace through by itself. */
+async function isWorkspaceEdit(root: string, input: unknown, setup: "allowed" | "asks"): Promise<boolean> {
   const changes = asObject(input).changes;
   if (!Array.isArray(changes) || changes.length === 0) return false;
   try {
@@ -118,7 +125,9 @@ async function isWorkspaceEdit(root: string, input: unknown): Promise<boolean> {
       if (path == null) return false;
       const moved = asString(asObject(change.kind).move_path);
       for (const target of moved == null ? [path] : [path, moved]) {
-        if (isInsideGitMetadata(canonicalRoot, await resolveToolPath(root, target))) return false;
+        const resolved = await resolveToolPath(root, target);
+        if (isInsideGitMetadata(canonicalRoot, resolved)) return false;
+        if (setup === "asks" && (isWorktreeSetupPath(target) || isWorktreeSetupPath(resolved))) return false;
       }
     }
     return true;
@@ -367,8 +376,12 @@ export async function createNativeCodexRunner(
       toolOpen.set(id, { name, input });
       emit(toolCall);
     }
-    const automatic = ctx.permissionMode === "allow-all" || isAllowlisted({ toolName: name, input, allowlist })
-      || (type === "fileChange" && ctx.permissionMode === "allow-edits" && await isWorkspaceEdit(ctx.project.repoPath, input));
+    const listed = isAllowlisted({ toolName: name, input, allowlist });
+    const automatic = ctx.permissionMode === "allow-all"
+      || (type === "fileChange"
+        ? (listed && await isWorkspaceEdit(ctx.project.repoPath, input, "allowed"))
+          || (ctx.permissionMode === "allow-edits" && await isWorkspaceEdit(ctx.project.repoPath, input, "asks"))
+        : listed);
     if (ended) return;
     if (automatic) {
       respond(request, true);

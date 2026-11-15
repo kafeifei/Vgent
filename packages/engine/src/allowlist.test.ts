@@ -187,6 +187,23 @@ describe("segmentCommand", () => {
     }
   });
 
+  it("knows a wrapper by its name, whatever path it is called by", () => {
+    for (const segment of ["/usr/bin/env rm -rf build", "/bin/sh script.sh", "/usr/bin/sudo rm x", "./env rm x"]) {
+      expect(segmentCommand(segment), segment).toBeUndefined();
+    }
+    // A program that merely lives under a path is still named by that path.
+    expect(segmentCommand("/usr/local/bin/deploy now")).toBe("/usr/local/bin/deploy");
+  });
+
+  it("refuses the shell's own keywords: what follows one is the command", () => {
+    for (const segment of ["then rm -rf build", "do rm x", "else rm x", "if test -f x", "while true", "for f in a b", "fi", "done"]) {
+      expect(segmentCommand(segment), segment).toBeUndefined();
+    }
+    // Entries written before this was refused cover nothing.
+    expect(isAllowlisted({ toolName: "bash", input: { command: "if true; then rm -rf build; fi" }, allowlist: ["bash(if)", "bash(then)", "bash(fi)"] })).toBe(false);
+    expect(isAllowlisted({ toolName: "bash", input: { command: "/usr/bin/env rm -rf build" }, allowlist: ["bash(/usr/bin/env)"] })).toBe(false);
+  });
+
   it("refuses substitution, redirection, globs and quotes", () => {
     for (const segment of ["echo $(whoami)", "echo `whoami`", "echo hi > /etc/passwd", "rm *", "echo 'a b'", "git log $(cat x)"]) {
       expect(segmentCommand(segment), segment).toBeUndefined();

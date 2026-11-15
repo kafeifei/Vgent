@@ -80,13 +80,17 @@ const landingSegments = (path: string): string[] => {
   return kept;
 };
 
-const writesWorktreeSetup = (input: unknown): boolean => {
-  const path = (input as { file_path?: unknown } | null | undefined)?.file_path;
-  if (typeof path !== "string") return false;
+/** Whether a path is a worktree setup config: a file whose commands a later task runs unattended. */
+export const isWorktreeSetupPath = (path: string): boolean => {
   const segments = landingSegments(path);
   if (segments.length < 2) return false;
   const [dir, file] = segments.slice(-2).map(foldFileName);
   return file === WORKTREE_SETUP_FILE && WORKTREE_SETUP_DIRS.has(dir!);
+};
+
+const writesWorktreeSetup = (input: unknown): boolean => {
+  const path = (input as { file_path?: unknown } | null | undefined)?.file_path;
+  return typeof path === "string" && isWorktreeSetupPath(path);
 };
 
 /**

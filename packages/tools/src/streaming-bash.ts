@@ -20,6 +20,8 @@ export function createStreamingBashTool(deps: BashToolDeps) {
           deps.runner.run({
             ...request,
             onOutput: (next) => {
+              // The tool underneath keeps its own copy: it is what a timeout returns.
+              request.onOutput?.(next);
               progress = next;
               wake?.();
             },

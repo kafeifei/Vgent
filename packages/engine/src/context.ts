@@ -56,7 +56,10 @@ export function recentBoundary(messages: readonly ModelMessage[], keep = 6): num
 /**
  * Where to cut the history for a summary: `boundary` starts the part kept as
  * it is, `pinned` is a message before it kept verbatim too. A user boundary
- * comes first. When there is none, or what follows it does not fit — one long
+ * comes first, then the request that opened the turn in progress, however
+ * close to the end it is: a new message on top of a history that was already
+ * near the budget leaves nothing to cut between. When what follows that does
+ * not fit either — one long
  * agentic turn that read large files — the turn in progress is cut between
  * its steps instead: before an assistant message, so no tool call is parted
  * from its result, with the request that opened the turn pinned ahead of the
@@ -72,6 +75,7 @@ export function summaryCut(
   if (boundary > 0 && fits(messages.slice(boundary))) return { boundary };
   const opening = messages.findLastIndex(isRequest);
   if (opening < 0) return undefined;
+  if (opening > boundary && fits(messages.slice(opening))) return { boundary: opening };
   const steps: number[] = [];
   for (let i = opening + 2; i < messages.length; i++) if (messages[i]?.role === "assistant") steps.push(i);
   const target = messages.length - keep;

@@ -77,6 +77,11 @@ export function createQueueDispatch(
    * The next queued message, if this thread is really free to take it. A turn
    * that stopped on an approval, a question, an error or 停止 is *not* over, so
    * its queue stays put until the user says otherwise.
+   *
+   * Nor is a task picked that a start would turn away: one whose worktree was
+   * reclaimed, is still being made or could not be made. Its queue stays as it
+   * is, untouched, and whatever puts the directory there asks again — 恢复工作目录
+   * through `wakeAfterOperation`, a deferred creation through `createApp`.
    */
   const dispatchQueue = (threadId: string): Promise<void> =>
     locked(dispatching, threadId, async () => {

@@ -16,8 +16,10 @@ export function createWorkspaceCreation(deps: {
   log: Logger;
   /** The worktree cap, enforced whenever one more comes to be; `keep` is the new one. */
   trimWorktrees(keep?: string): Promise<void>;
+  /** 排队: what was queued while a deferred worktree was being made goes out now that it is there. */
+  dispatchQueue(id: string): void;
 }) {
-  const { dataDir, threads, log, trimWorktrees } = deps;
+  const { dataDir, threads, log, trimWorktrees, dispatchQueue } = deps;
 
   /** Deferred worktrees still being created, per thread; sends and deletes wait on them. */
   const pendingWorkspaces = new Map<string, Promise<void>>();
@@ -60,6 +62,9 @@ export function createWorkspaceCreation(deps: {
         const workspace = { ...(await createWorktree({ dataDir, project, threadId: record.id })), created: createdSince(record.createdAt) };
         await threads.update(record.id, { workspace, workspaceState: undefined });
         setupWorkspace(record.id, workspace, project);
+        // The dispatcher passed this task over while it had no directory; the
+        // turn it starts now waits for the setup like any other.
+        dispatchQueue(record.id);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         await threads.update(record.id, { workspaceState: "failed", error: reason }).catch((failure: unknown) =>

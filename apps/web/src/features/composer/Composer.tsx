@@ -141,7 +141,7 @@ export function Composer({
   onPickMode: (mode: ThreadMode) => void;
   /** Pending steer and queue items, in their current order. */
   queue?: readonly QueuedMessageSummary[];
-  /** Why the queue is not moving — 已停止 / 出错 / 等审批. Absent while a turn runs. */
+  /** Why the queue is not moving — 已停止 / 出错 / 等审批 / 工作目录不在 (`queueNote.ts`). Absent while a turn runs. */
   queueNote?: string | undefined;
   /** 「发送」 on the head item. Absent while the task is live. */
   onSendQueued?: ((itemId: string) => void) | undefined;

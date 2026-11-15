@@ -46,10 +46,13 @@ export const RUN_CHECKS = {
    */
   start: { status: undefined, workspacePending: true, compacting: true, reclaimed: true, outcome: false },
   /**
-   * 排队派发 (`dispatchQueue`): only a clean `idle`. It does not look at the
-   * working directory or the outcome; the start it leads to does the former.
+   * 排队派发 (`dispatchQueue`): only a clean `idle`, and only where the start
+   * it leads to would not be refused. It does not look at the outcome, as the
+   * start does not. 2026-11-14: it did not look at the working directory
+   * either, so a task whose worktree was reclaimed or never made had its head
+   * message taken, refused and put back on every pass.
    */
-  queueDispatch: { status: "idle", workspacePending: false, compacting: true, reclaimed: false, outcome: false },
+  queueDispatch: { status: "idle", workspacePending: true, compacting: true, reclaimed: true, outcome: false },
   /** 退出时记下「自动继续」 (`stopTurnUnlocked` with `recoverRunning`): of a turn that is running. */
   recordRecovery: { status: "running", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
   /**

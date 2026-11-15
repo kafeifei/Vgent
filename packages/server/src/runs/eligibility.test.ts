@@ -47,12 +47,6 @@ const before = {
     if (thread.workspace?.reclaimed === true) return "workspace_reclaimed";
     return undefined;
   },
-  /** `dispatchQueue`: whether it went on to look at the queue. */
-  queueDispatch: (thread: RunSubject): boolean => {
-    if (thread.archivedAt != null || thread.transition != null || thread.status !== "idle") return false;
-    if (thread.compaction != null && thread.compaction.error == null) return false;
-    return true;
-  },
   /** `stopTurnUnlocked` with `recoverRunning`, the part that reads the record's lifecycle. */
   recordRecovery: (persisted: RunSubject): boolean =>
     !(persisted.status !== "running" || persisted.archivedAt != null || persisted.transition != null ||
@@ -79,6 +73,20 @@ const before = {
  * which it now turns away.
  */
 const changed = {
+  /**
+   * `dispatchQueue`: whether it went on to look at the queue. 2026-11-14: it
+   * did not look at the working directory, the start it leads to refuses a
+   * reclaimed or unmade one, so such a task's head message was taken, refused
+   * and put back on every pass.
+   */
+  queueDispatch: {
+    was: (thread: RunSubject): boolean => {
+      if (thread.archivedAt != null || thread.transition != null || thread.status !== "idle") return false;
+      if (thread.compaction != null && thread.compaction.error == null) return false;
+      return true;
+    },
+    refusesNow: (thread: RunSubject): boolean => thread.workspaceState != null || thread.workspace?.reclaimed === true,
+  },
   /**
    * `recoverInterruptedThreads`, the intent it writes. 2026-11-14: it did not
    * look at `workspaceState`, the claim does, so a task whose worktree was never
@@ -112,7 +120,7 @@ describe("「这个任务现在能不能跑」", () => {
     }
   });
 
-  it.each(["queueDispatch", "recordRecovery", "resume", "resumeFailed", "claimRecovery"] as const)(
+  it.each(["recordRecovery", "resume", "resumeFailed", "claimRecovery"] as const)(
     "answers %s as the hand-written check did, for every record",
     (site) => {
       for (const thread of subjects) {
@@ -121,7 +129,7 @@ describe("「这个任务现在能不能跑」", () => {
     },
   );
 
-  it.each(["bootRecovery"] as const)(
+  it.each(["queueDispatch", "bootRecovery"] as const)(
     "answers %s as the hand-written check did, except where it was changed on purpose",
     (site) => {
       const { was, refusesNow } = changed[site];
@@ -132,6 +140,13 @@ describe("「这个任务现在能不能跑」", () => {
       }
     },
   );
+
+  it("picks no task for 排队派发 that the start would refuse", () => {
+    for (const thread of subjects) {
+      if (!mayRunNow(thread, RUN_CHECKS.queueDispatch)) continue;
+      expect(runBlock(thread, RUN_CHECKS.start), JSON.stringify(thread)).toBeUndefined();
+    }
+  });
 
   it("hands out no 自动继续 intent at boot that the claim would refuse", () => {
     for (const thread of subjects) {
@@ -144,7 +159,7 @@ describe("「这个任务现在能不能跑」", () => {
   it("keeps the places apart: what each looks at is written down, not inferred", () => {
     expect(RUN_CHECKS).toEqual({
       start: { status: undefined, workspacePending: true, compacting: true, reclaimed: true, outcome: false },
-      queueDispatch: { status: "idle", workspacePending: false, compacting: true, reclaimed: false, outcome: false },
+      queueDispatch: { status: "idle", workspacePending: true, compacting: true, reclaimed: true, outcome: false },
       recordRecovery: { status: "running", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
       resume: { status: "interrupted", workspacePending: false, compacting: false, reclaimed: true, outcome: true },
       resumeFailed: { status: undefined, workspacePending: true, compacting: false, reclaimed: true, outcome: true },

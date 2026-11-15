@@ -223,6 +223,7 @@ export function createApp(options: CreateAppOptions): VgentApp {
   const { pendingWorkspaces, whenWorkspaceReady, setupWorkspace, createDeferredWorkspace, createWorkspaceNow } = createWorkspaceCreation({
     dataDir, threads, log,
     trimWorktrees: (keep) => trimWorktrees(keep),
+    dispatchQueue: (id) => void runs.dispatchQueue(id).catch((error: unknown) => log.warn(`线程 ${id} 的排队消息没能发出`, error)),
   });
 
   const runs = createRunManager({

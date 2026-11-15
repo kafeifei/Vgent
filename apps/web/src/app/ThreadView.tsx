@@ -12,6 +12,7 @@ import { ArchivedBar } from "@/features/composer/ArchivedBar";
 import { LockedBar } from "@/features/composer/LockedBar";
 import { Composer } from "@/features/composer/Composer";
 import { taskBranch, taskLocation } from "@/features/composer/location";
+import { queueNote } from "@/features/composer/queueNote";
 import { TaskHeader } from "@/features/taskheader/TaskHeader";
 import { FileAccessProvider } from "@/features/files/fileAccess";
 import { WorkLog } from "@/features/worklog/WorkLog";
@@ -302,19 +303,7 @@ function ThreadChatView({
   const branch = taskBranch(thread, changes.snapshot);
   const location = taskLocation(thread, changes.snapshot);
 
-  /**
-   * Why the 排队条 says the queue is not moving. A turn that is still running
-   * needs no explanation — it is about to take the next one.
-   */
   const queued = (thread.queue ?? []).filter(item => item.mode !== "steer");
-  const queueNote =
-    thread.status === "interrupted"
-      ? "已停止，排队暂停"
-      : thread.status === "error"
-        ? "上一轮出错，排队暂停"
-        : thread.status === "awaiting-approval" || thread.status === "awaiting-input"
-          ? "等你处理审批或回答后继续"
-          : undefined;
 
   // Only a task that ended in error has one to show: older builds also left a failed tool call's text here.
   const shownError = (thread.status === "error" ? thread.error : undefined) ?? (error != null ? transportErrorText(error.message) : undefined);
@@ -397,7 +386,7 @@ function ThreadChatView({
             mode={thread.mode ?? "agent"}
             onPickMode={(mode) => (live ? actions.toast("运行中不能改，先停止") : actions.setMode(thread.id, mode))}
             queue={queued}
-            queueNote={queueNote}
+            queueNote={queueNote(thread)}
             // A paused queue is resumed by hand from its head item. While a turn
             // is still going the same spot offers 「打断并发送」 instead: nothing
             // jumps a running turn unless the user says so.

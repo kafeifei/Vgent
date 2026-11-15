@@ -8,10 +8,11 @@ import { createEngineRegistry, type EngineContext, type EngineFactoryOverride } 
 import { createQueueStore } from "./queue.js";
 import { RESTART_RESUME_TEXT } from "./restart.js";
 import { createRunManager, recoverInterruptedThreads, RESTART_INTERRUPT_TEXT, STOP_INTERRUPT_TEXT, RESTART_PENDING_TOOL_TEXT, type RunManager } from "./runs.js";
+import { WORKSPACE_NEVER_MADE_TEXT } from "./runs/texts.js";
 import { createProjectStore } from "./store/projects.js";
 import { createSettingsStore } from "./store/settings.js";
 import { createThreadStore, type ThreadPatch } from "./store/threads.js";
-import type { HarnessState, ThreadRecord } from "./types.js";
+import type { HarnessState, Logger, ThreadRecord } from "./types.js";
 
 const dirs: string[] = [];
 const cleanups: (() => Promise<void>)[] = [];
@@ -84,9 +85,9 @@ async function fixture(engine = fakeEngine()) {
     const thread = await threads.create({ projectId: project.id, engine: "claude-code", title: "恢复测试" });
     return threads.update(thread.id, { status: "running", messages: history(), ...patch });
   };
-  const manager = (store = threads) => {
+  const manager = (store = threads, log?: Logger) => {
     const runs = createRunManager({ threads: store, projects, settings: createSettingsStore(dir), registry,
-      dataDir: dir, queue: createQueueStore(store), stopTimeoutMs: 50 });
+      dataDir: dir, queue: createQueueStore(store), stopTimeoutMs: 50, ...(log != null ? { log } : {}) });
     cleanups.push(() => runs.stopAll());
     return runs;
   };
@@ -521,5 +522,81 @@ describe("restart recovery", () => {
       expect(results.find(part => part.type === "tool-result" && part.toolCallId === id)).toMatchObject({ output: { type: "error-text" } });
     }
     expect(JSON.stringify(results)).not.toContain("partial log");
+  });
+});
+
+/**
+ * 创建 worktree 失败: `workspaceState` stays on the task for good, and a claim
+ * of 自动继续 is refused for as long as it is there. An intent on such a task
+ * is one nobody can ever claim.
+ */
+describe("restart recovery of a task that never got its working directory", () => {
+  const CREATION_ERROR = "fatal: 'vgent/task' is already used by worktree at '/elsewhere'";
+  const recorder = () => {
+    const lines: string[] = [];
+    const log: Logger = { info() {}, warn: (message) => { lines.push(message); }, error: (message) => { lines.push(message); } };
+    return { lines, log };
+  };
+
+  it("closes the turn at boot without an intent, and goes on saying why there is no directory", async () => {
+    const f = await fixture();
+    const thread = await f.seed({ workspaceState: "failed", error: CREATION_ERROR });
+    // Launch after launch: nothing is handed out, nothing is tried, nothing changes.
+    for (let launch = 0; launch < 3; launch += 1) {
+      const store = createThreadStore(f.dir);
+      await recoverInterruptedThreads(store, f.registry);
+      const { lines, log } = recorder();
+      await f.manager(store, log).resumeInterrupted(thread.id);
+      const record = (await store.get(thread.id))!;
+      expect(record.restartRecovery).toBeUndefined();
+      expect(record).toMatchObject({ status: "interrupted", workspaceState: "failed", error: CREATION_ERROR });
+      expect((await store.list()).find(item => item.id === thread.id)?.restartRecovery).toBeUndefined();
+      expect(lines).toEqual([]);
+    }
+    expect(f.engine.created).toEqual([]);
+  });
+
+  it("createApp: a worktree still being created when the process went is 创建失败 and nothing else", async () => {
+    const f = await fixture();
+    const thread = await f.seed({ workspaceState: "creating" });
+    const app = createApp({ dataDir: f.dir, token: "restart-test-token", registry: f.registry, ...appTestOptions });
+    cleanups.push(() => app.shutdown());
+    await expect.poll(async () => (await f.threads.get(thread.id))?.status).toBe("interrupted");
+    const record = (await f.threads.get(thread.id))!;
+    expect(record.restartRecovery).toBeUndefined();
+    expect(record.workspaceState).toBe("failed");
+    expect(record.error).toBe("工作目录创建因服务重启中断，请删除任务后重新创建");
+    expect(f.engine.created).toEqual([]);
+  });
+
+  it("lets go of the intent an older build left on such a task, and says what that build wrote over", async () => {
+    const f = await fixture();
+    // What a build before this fix wrote at every launch: the intent, and its own text over the creation's.
+    const thread = await f.seed({ status: "interrupted", restartRecovery: "left-by-an-older-build", workspaceState: "failed", error: RESTART_INTERRUPT_TEXT });
+    await recoverInterruptedThreads(f.threads, f.registry);
+    const healed = (await f.threads.get(thread.id))!;
+    expect(healed.restartRecovery).toBeUndefined();
+    expect(healed).toMatchObject({ status: "interrupted", workspaceState: "failed", error: WORKSPACE_NEVER_MADE_TEXT });
+    // The next launch has nothing left to do with it.
+    const rebuilt = createThreadStore(f.dir);
+    await recoverInterruptedThreads(rebuilt, f.registry);
+    expect(await rebuilt.get(thread.id)).toEqual(healed);
+    await f.manager(rebuilt).resumeInterrupted(thread.id);
+    expect(f.engine.created).toEqual([]);
+  });
+
+  it("自动继续 lets go of an intent it finds on such a task instead of leaving it there in silence", async () => {
+    const f = await fixture();
+    // Not through boot recovery: the intent is on the record when 自动继续 gets to it.
+    const thread = await f.seed({ status: "interrupted", restartRecovery: "unclaimable", workspaceState: "failed", error: CREATION_ERROR });
+    const { lines, log } = recorder();
+    await f.manager(f.threads, log).resumeInterrupted(thread.id);
+    const record = (await f.threads.get(thread.id))!;
+    expect(record.restartRecovery).toBeUndefined();
+    expect(record).toMatchObject({ status: "interrupted", workspaceState: "failed", error: CREATION_ERROR });
+    expect(record.unread).toBeUndefined();
+    expect(record.messages).toEqual(history());
+    expect(lines).toEqual([]);
+    expect(f.engine.created).toEqual([]);
   });
 });

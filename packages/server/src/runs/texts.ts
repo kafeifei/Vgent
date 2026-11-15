@@ -25,6 +25,11 @@ export function rawErrorText(error: unknown): string {
 }
 
 export const RESTART_INTERRUPT_TEXT = "服务已重启";
+/**
+ * 创建 worktree 失败, for a task whose own reason is no longer on the record:
+ * builds that gave such a task an 自动继续 intent also wrote 「服务已重启」 over it.
+ */
+export const WORKSPACE_NEVER_MADE_TEXT = "工作目录没有创建成功，请删除任务后重新创建";
 export const RESTART_PENDING_TOOL_TEXT = "服务意外退出，工具结果未确认；继续前请先核实实际执行状态，不要直接重放";
 /** A turn that was frozen for the restart but could not be picked up again. */
 export const RESUME_FAILED_TEXT = "服务重启后未能恢复这一轮，请重新发送";

@@ -4,7 +4,7 @@ import type { ChunkHub } from "../chunk-hub.js";
 import { ConflictError } from "../errors.js";
 import { pendingHumanStatus, restartNote, RESTART_RESUME_TEXT } from "../restart.js";
 import type { CancelCause, PendingStart, RunContext } from "./context.js";
-import { mayRunNow, RUN_CHECKS } from "./eligibility.js";
+import { mayRunNow, runBlock, RUN_CHECKS } from "./eligibility.js";
 import { rawErrorText } from "./texts.js";
 
 export function createRecoveryResume(
@@ -62,7 +62,16 @@ export function createRecoveryResume(
         if (ctx.shuttingDown || pending.abort.signal.aborted) return;
         if (error instanceof ConflictError && (error.code === "recovery_superseded" || error.code === "thread_compacting")) return;
         let fresh = await threads.get(threadId);
-        if (fresh == null || runs.has(threadId) || !mayRunNow(fresh, RUN_CHECKS.resumeFailed)) return;
+        if (fresh == null || runs.has(threadId)) return;
+        const blocked = runBlock(fresh, RUN_CHECKS.resumeFailed);
+        // 创建 worktree 失败: nothing clears `workspaceState`, so no claim of this
+        // intent will ever be taken. Every other block went with a write that
+        // dropped the intent already; this one has to be let go of here, or it
+        // stays on the task for good. What the task says is still the creation's.
+        if (blocked === "workspace-pending" && fresh.restartRecovery === thread.restartRecovery) {
+          await threads.update(threadId, { restartRecovery: undefined });
+        }
+        if (blocked != null) return;
         // The record may have landed before its index write failed. No engine
         // owns this turn: restore the same claim, keeping its message for retry.
         if (fresh.status === "running" && fresh.messages.findLast(message => message.role === "user")?.id === thread.restartRecovery) {

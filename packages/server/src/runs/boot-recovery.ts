@@ -7,7 +7,7 @@ import type { Logger, ThreadMessageMetadata, ThreadStatus } from "../types.js";
 import { silentLogger } from "../types.js";
 import { mayRunNow, RUN_CHECKS } from "./eligibility.js";
 import { withTurnEnd } from "./history.js";
-import { RESTART_INTERRUPT_TEXT, RESTART_PENDING_TOOL_TEXT } from "./texts.js";
+import { RESTART_INTERRUPT_TEXT, RESTART_PENDING_TOOL_TEXT, WORKSPACE_NEVER_MADE_TEXT } from "./texts.js";
 import { closePendingToolParts } from "./tool-parts.js";
 
 const UNFINISHED_STATUSES: readonly ThreadStatus[] = ["running", "awaiting-approval", "awaiting-input"];
@@ -30,6 +30,10 @@ const UNFINISHED_STATUSES: readonly ThreadStatus[] = ["running", "awaiting-appro
  * A `running` thread is closed first and given a durable recovery intent, unless
  * its saved parts show it was already waiting for a human. Boot dispatch starts
  * a fresh prompt from that intent; it never executes the old tool calls.
+ *
+ * A task that has no working directory (`workspaceState`: its worktree was never
+ * made) is closed the same way but gets no intent: there is nothing to continue
+ * in, and the claim would refuse it at every launch.
  */
 export async function recoverInterruptedThreads(threads: ThreadStore, registry: EngineRegistry, log: Logger = silentLogger): Promise<void> {
   const stateless = statelessEngines(registry);
@@ -107,10 +111,17 @@ export async function recoverInterruptedThreads(threads: ThreadStore, registry: 
           )
           .map((item) => ({ ...item, accepted: false, delivering: false, promoting: false, claimed: false })),
         status: "interrupted",
+        // Only an intent the claim will take (`RUN_CHECKS.claimRecovery`): one
+        // it refuses for good would sit on the task for ever. Writing
+        // `undefined` also lets go of one an older build left in that state.
         restartRecovery: recoverable && mayRunNow(summary, RUN_CHECKS.bootRecovery) &&
           record.messages.some(message => message.role === "user")
           ? (record.restartRecovery ?? randomUUID()) : undefined,
-        error: summary.status === "interrupted" ? (record.error ?? RESTART_INTERRUPT_TEXT) : RESTART_INTERRUPT_TEXT,
+        // 创建 worktree 失败 is what such a task goes on saying, in the creation's
+        // own words: that line is where the client shows `error`.
+        error: record.workspaceState != null
+          ? (record.error != null && record.error !== RESTART_INTERRUPT_TEXT ? record.error : WORKSPACE_NEVER_MADE_TEXT)
+          : summary.status === "interrupted" ? (record.error ?? RESTART_INTERRUPT_TEXT) : RESTART_INTERRUPT_TEXT,
       })
       .catch((error) => log.warn(`恢复线程 ${summary.id} 失败`, error));
   }

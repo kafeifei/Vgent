@@ -66,14 +66,30 @@ const before = {
   resumeFailed: (fresh: RunSubject): boolean =>
     !(fresh.archivedAt != null || fresh.transition != null ||
       fresh.outcome != null || fresh.workspace?.reclaimed === true || fresh.workspaceState != null),
-  /** `recoverInterruptedThreads`, the intent it writes. */
-  bootRecovery: (summary: RunSubject): boolean =>
-    summary.archivedAt == null &&
-    summary.transition == null && summary.workspace?.reclaimed !== true && summary.outcome == null,
   /** `ThreadStore.update` with `consumeRestartRecovery`. */
   claimRecovery: (current: RunSubject): boolean =>
     !(current.status !== "interrupted" || current.archivedAt != null || current.transition != null ||
       current.workspace?.reclaimed === true || current.workspaceState != null || current.outcome != null),
+};
+
+/**
+ * Rows changed on purpose since the gathering — each a defect that having the
+ * rows side by side made visible. `was` is the hand-written check, copied as
+ * above; the row answers as it did except on the records `refusesNow` names,
+ * which it now turns away.
+ */
+const changed = {
+  /**
+   * `recoverInterruptedThreads`, the intent it writes. 2026-11-14: it did not
+   * look at `workspaceState`, the claim does, so a task whose worktree was never
+   * made was given an intent that no launch could claim or clear.
+   */
+  bootRecovery: {
+    was: (summary: RunSubject): boolean =>
+      summary.archivedAt == null &&
+      summary.transition == null && summary.workspace?.reclaimed !== true && summary.outcome == null,
+    refusesNow: (summary: RunSubject): boolean => summary.workspaceState != null,
+  },
 };
 
 const START_CODES: Record<string, string> = {
@@ -96,7 +112,7 @@ describe("「这个任务现在能不能跑」", () => {
     }
   });
 
-  it.each(["queueDispatch", "recordRecovery", "resume", "resumeFailed", "bootRecovery", "claimRecovery"] as const)(
+  it.each(["queueDispatch", "recordRecovery", "resume", "resumeFailed", "claimRecovery"] as const)(
     "answers %s as the hand-written check did, for every record",
     (site) => {
       for (const thread of subjects) {
@@ -105,6 +121,26 @@ describe("「这个任务现在能不能跑」", () => {
     },
   );
 
+  it.each(["bootRecovery"] as const)(
+    "answers %s as the hand-written check did, except where it was changed on purpose",
+    (site) => {
+      const { was, refusesNow } = changed[site];
+      // The change is a real one: it turns away records the old check let through.
+      expect(subjects.some((thread) => was(thread) && refusesNow(thread))).toBe(true);
+      for (const thread of subjects) {
+        expect(mayRunNow(thread, RUN_CHECKS[site]), JSON.stringify(thread)).toBe(was(thread) && !refusesNow(thread));
+      }
+    },
+  );
+
+  it("hands out no 自动继续 intent at boot that the claim would refuse", () => {
+    for (const thread of subjects) {
+      if (!mayRunNow(thread, RUN_CHECKS.bootRecovery)) continue;
+      // Boot recovery writes `interrupted` in the same update as the intent.
+      expect(mayRunNow({ ...thread, status: "interrupted" }, RUN_CHECKS.claimRecovery), JSON.stringify(thread)).toBe(true);
+    }
+  });
+
   it("keeps the places apart: what each looks at is written down, not inferred", () => {
     expect(RUN_CHECKS).toEqual({
       start: { status: undefined, workspacePending: true, compacting: true, reclaimed: true, outcome: false },
@@ -112,7 +148,7 @@ describe("「这个任务现在能不能跑」", () => {
       recordRecovery: { status: "running", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
       resume: { status: "interrupted", workspacePending: false, compacting: false, reclaimed: true, outcome: true },
       resumeFailed: { status: undefined, workspacePending: true, compacting: false, reclaimed: true, outcome: true },
-      bootRecovery: { status: undefined, workspacePending: false, compacting: false, reclaimed: true, outcome: true },
+      bootRecovery: { status: undefined, workspacePending: true, compacting: false, reclaimed: true, outcome: true },
       claimRecovery: { status: "interrupted", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
     });
   });

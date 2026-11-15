@@ -8,6 +8,8 @@
  * The rows differ because the code differed before it was gathered here. They
  * are kept as they were: none of the differences is a decision made in this
  * file, and making two rows agree is a change of behaviour, not a tidy-up.
+ * A row that was changed since says so, with the date and the defect, and
+ * `eligibility.test.ts` holds it against the check it used to be.
  *
  * What a place checks besides — an approval still open, a user message to
  * continue from, a live run, a recovery id that matches, a queue with something
@@ -50,12 +52,20 @@ export const RUN_CHECKS = {
   queueDispatch: { status: "idle", workspacePending: false, compacting: true, reclaimed: false, outcome: false },
   /** 退出时记下「自动继续」 (`stopTurnUnlocked` with `recoverRunning`): of a turn that is running. */
   recordRecovery: { status: "running", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
-  /** 自动继续，开始前 (`resumeInterrupted`): does not look at `workspaceState` — the start it makes refuses that itself. */
+  /**
+   * 自动继续，开始前 (`resumeInterrupted`): does not look at `workspaceState` —
+   * the start it makes refuses that itself, and the catch then lets go of the intent.
+   */
   resume: { status: "interrupted", workspacePending: false, compacting: false, reclaimed: true, outcome: true },
   /** 自动继续没能开始 (`resumeInterrupted`'s catch): whether the failure is still worth recording. Any status. */
   resumeFailed: { status: undefined, workspacePending: true, compacting: false, reclaimed: true, outcome: true },
-  /** 启动时给出「自动继续」 (`recoverInterruptedThreads`): the status was decided before it asks; no `workspaceState`. */
-  bootRecovery: { status: undefined, workspacePending: false, compacting: false, reclaimed: true, outcome: true },
+  /**
+   * 启动时给出「自动继续」 (`recoverInterruptedThreads`): the status was decided
+   * before it asks. Otherwise what the claim below looks at, so that no intent
+   * is handed out that could never be claimed (2026-11-14: `workspaceState`
+   * was missing here, and a task whose worktree was never made kept one for good).
+   */
+  bootRecovery: { status: undefined, workspacePending: true, compacting: false, reclaimed: true, outcome: true },
   /** 认领「自动继续」 (`ThreadStore.update` with `consumeRestartRecovery`), inside the write that starts the turn. */
   claimRecovery: { status: "interrupted", workspacePending: true, compacting: false, reclaimed: true, outcome: true },
 } as const satisfies Record<string, RunChecks>;

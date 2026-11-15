@@ -18,7 +18,7 @@ import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESTART_RESUME_TEXT } from "../restart.js";
 import { silentLogger } from "../types.js";
-import { createPiEngineFactory } from "./pi.js";
+import { createPiEngineFactory, type PiEngineFactoryOptions } from "./pi.js";
 import { piToolInput } from "./pi-runner.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 
@@ -76,10 +76,10 @@ describe("Pi Durable 引擎", () => {
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const factory = () => {
+  const factory = (extra: Partial<PiEngineFactoryOptions> = {}) => {
     const models = createModels();
     models.setProvider(faux.provider);
-    return createPiEngineFactory({ models: { models, model: { provider: faux.provider.id, modelId: "faux-1" } }, onHarness: (harness) => harnesses.push(harness) });
+    return createPiEngineFactory({ models: { models, model: { provider: faux.provider.id, modelId: "faux-1" } }, onHarness: (harness) => harnesses.push(harness), ...extra });
   };
 
   /** The context of one turn: the task's stored messages end in the user message that starts it. */
@@ -100,8 +100,8 @@ describe("Pi Durable 引擎", () => {
       ...extra,
     }) as unknown as EngineContext & { steerApplied: ReturnType<typeof vi.fn> };
 
-  const open = async (ctx: EngineContext): Promise<EngineRunner> => {
-    const runner = await factory().create(ctx);
+  const open = async (ctx: EngineContext, extra: Partial<PiEngineFactoryOptions> = {}): Promise<EngineRunner> => {
+    const runner = await factory(extra).create(ctx);
     runners.push(runner);
     return runner;
   };
@@ -518,6 +518,120 @@ describe("Pi Durable 引擎", () => {
       await done;
 
       expect(textOf(parts)).toBe("Continued with users: run the long command");
+    });
+  });
+
+  describe("手动压缩", () => {
+    /** The turn `POST /threads/:id/compact` starts: the user message `/compact`, marked as the client's request. */
+    const compactContext = (messageId: string): EngineContext =>
+      context(messageId, {
+        thread: { id: "task-1", projectId: "p", messages: [{ id: messageId, role: "user", parts: [{ type: "text", text: "/compact" }], metadata: { compactRequested: { at: "now" } } }] },
+      } as unknown as Partial<EngineContext>);
+    /** Summarize everything but the newest entry, however short the conversation. */
+    const eager = { compaction: { keepRecentTokens: 0 } };
+    const compactionOf = (parts: readonly Part[]) => parts.filter((part) => (part.type as string) === "compaction") as unknown as { trigger: string; tokensBefore: number; tokensAfter: number }[];
+
+    const talk = async () => {
+      faux.setResponses([fauxAssistantMessage("The capital is Paris."), fauxAssistantMessage("About two million people.")]);
+      for (const [id, text] of [["u1", "Capital of France?"], ["u2", "How many live there?"]] as const) {
+        const runner = await open(context(id), eager);
+        await (await turn(runner, say(text))).done;
+        await runner.finish();
+      }
+    };
+
+    it("summarizes the old context instead of submitting `/compact`, and says how large the context was and is", async () => {
+      await talk();
+      faux.setResponses([fauxAssistantMessage("## Goal\nFacts about Paris.")]);
+
+      const runner = await open(compactContext("c1"), eager);
+      const { parts, done } = await turn(runner, say("/compact"));
+      await done;
+      await runner.finish();
+
+      expect(typesOf(parts)).toEqual(["start", "compaction", "finish"]);
+      const [compaction] = compactionOf(parts);
+      expect(compaction).toMatchObject({ trigger: "manual" });
+      expect(compaction?.tokensBefore).toBeGreaterThan(0);
+      expect(compaction?.tokensAfter).toBeGreaterThan(0);
+      // One model call, for the summary: nothing was asked on the user's behalf.
+      expect(faux.state.callCount).toBe(3);
+
+      // The next turn reads on from the summary; what it replaced, and `/compact` itself, are not in the context.
+      faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}`)]);
+      const next = await open(context("u3"), eager);
+      const after = await turn(next, say("And its river?"));
+      await after.done;
+      const seen = textOf(after.parts);
+      expect(seen).toContain("<summary>\n## Goal\nFacts about Paris.\n</summary>");
+      expect(seen).toContain("And its river?");
+      expect(seen).not.toContain("Capital of France?");
+      expect(seen).not.toContain("/compact");
+    });
+
+    it("says so when the conversation is still within what Pi keeps word for word", async () => {
+      await talk();
+
+      const runner = await open(compactContext("c1"));
+      const { parts, done } = await turn(runner, say("/compact"));
+
+      await expect(done).rejects.toThrow("没有可压缩的内容：Pi Durable 原样保留最近约 20k token 的对话");
+      expect(compactionOf(parts)).toEqual([]);
+      expect(faux.state.callCount).toBe(2);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+      await runner.finish();
+
+      // Nothing changed: the conversation goes on as it was.
+      faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}`)]);
+      const next = await open(context("u3"));
+      const after = await turn(next, say("And its river?"));
+      await after.done;
+      expect(textOf(after.parts)).toBe("Users: Capital of France? | How many live there? | And its river?");
+    });
+
+    it("fails the turn with the summarizer's own error when no summary was written", async () => {
+      await talk();
+      faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 bad key" })]);
+
+      const runner = await open(compactContext("c1"), eager);
+      const { parts, done } = await turn(runner, say("/compact"));
+
+      await expect(done).rejects.toThrow("Pi Durable 没有压缩上下文：Summarization failed: 401 bad key");
+      expect(compactionOf(parts)).toEqual([]);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+    });
+
+    it("stops with the turn, leaving the context as it was", async () => {
+      await talk();
+      let asked!: () => void;
+      const summarizing = new Promise<void>((resolve) => { asked = resolve; });
+      faux.setResponses([
+        // A request that only ends when it is aborted, as one to a real provider does.
+        async (_transcript, request) => {
+          asked();
+          await new Promise((resolve) => request?.signal?.addEventListener("abort", resolve, { once: true }));
+          return fauxAssistantMessage("too late");
+        },
+      ]);
+      const abort = new AbortController();
+
+      const runner = await open(compactContext("c1"), eager);
+      const { parts, done } = await turn(runner, say("/compact"), abort.signal);
+      await summarizing;
+      const startedAt = Date.now();
+      abort.abort();
+      await done;
+
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(typesOf(parts)).toEqual(["start"]);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+      await runner.finish();
+
+      faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}`)]);
+      const next = await open(context("u3"), eager);
+      const after = await turn(next, say("And its river?"));
+      await after.done;
+      expect(textOf(after.parts)).toBe("Users: Capital of France? | How many live there? | And its river?");
     });
   });
 

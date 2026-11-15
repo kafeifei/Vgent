@@ -51,7 +51,7 @@ describe("引擎能力表", () => {
       approvals: true,
       askUser: false,
       planMode: false,
-      compact: false,
+      compact: true,
       extensions: false,
       steer: true,
       customProviders: true,

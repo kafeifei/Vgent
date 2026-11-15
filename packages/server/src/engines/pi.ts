@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { Harness, ModelRef } from "@earendil-works/pi-durable";
+import type { CompactionSettings, Harness, ModelRef } from "@earendil-works/pi-durable";
 import { agentInstructionsSection, loadAgentInstructions, loadSkillsIndex, type SkillSummary } from "@vgent/engine";
 import { describeSubscriptionAuth, type ProviderAgent, type ProviderProtocol } from "@vgent/providers";
 import { DEFAULT_ACCOUNT } from "../accounts/spec.js";
@@ -13,9 +13,9 @@ import { createPiRunner, type PiPromptSection } from "./pi-runner.js";
 import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from "./registry.js";
 
 /**
- * 引擎能力表, the Pi Durable row. It asks before a tool runs and takes a
- * message mid-turn; the rest — questions to the user, plan turns, `/compact`,
- * MCP and memory — it does not have.
+ * 引擎能力表, the Pi Durable row. It asks before a tool runs, takes a message
+ * mid-turn and compacts when asked; the rest — questions to the user, plan
+ * turns, MCP and memory — it does not have.
  */
 const DESCRIPTOR: EngineDescriptor = {
   id: "pi",
@@ -24,7 +24,8 @@ const DESCRIPTOR: EngineDescriptor = {
     approvals: true,
     askUser: false,
     planMode: false,
-    compact: false,
+    // `/compact` is not a prompt here: the runner starts Pi's own compaction task instead of submitting it.
+    compact: true,
     extensions: false,
     // Pushed: an input submitted while the run is busy is placed after the current tool round.
     steer: true,
@@ -91,6 +92,8 @@ export interface PiEngineFactoryOptions {
   models?: { models: Models; model: ModelRef };
   /** Test seam: see `PiRunnerOptions.onHarness`. */
   onHarness?: (harness: Harness) => void;
+  /** Test seam: see `PiRunnerOptions.compaction`. */
+  compaction?: CompactionSettings;
 }
 
 /**
@@ -120,7 +123,10 @@ export function createPiEngineFactory(options: PiEngineFactoryOptions = {}): Eng
 
     async create(ctx: EngineContext): Promise<EngineRunner> {
       const sections = await promptSections(ctx.project.repoPath);
-      const hooks = options.onHarness != null ? { onHarness: options.onHarness } : {};
+      const hooks = {
+        ...(options.onHarness != null ? { onHarness: options.onHarness } : {}),
+        ...(options.compaction != null ? { compaction: options.compaction } : {}),
+      };
       if (options.models != null) {
         const { level } = piThinkingLevel(ctx.thread.reasoningEffort, undefined);
         return createPiRunner(ctx, { ...options.models, thinkingLevel: level, sections, ...hooks });

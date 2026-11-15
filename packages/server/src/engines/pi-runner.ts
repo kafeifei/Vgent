@@ -1,10 +1,12 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, Models, ModelThinkingLevel, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, Models, ModelThinkingLevel, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { estimateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   AssistantEntry,
   createRegistry,
+  DEFAULT_COMPACTION_POLICY,
   defineExtension,
   Harness,
   hook,
@@ -12,6 +14,7 @@ import {
   section,
   ToolResultEntry,
   ToolTask,
+  type CompactionSettings,
   type ConversationStreamOptions,
   type ConversationView,
   type EntryId,
@@ -31,8 +34,10 @@ import { decideApproval } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import { commandBaseEnv, isInsideGitMetadata, resolveToolPath } from "@vgent/tools";
 import type { LanguageModelUsage, ModelMessage, TextStreamPart, ToolSet } from "ai";
+import type { CompactionStreamPart } from "../compaction.js";
 import { TurnResumeFailedError } from "../errors.js";
 import { RESTART_RESUME_TEXT } from "../restart.js";
+import type { ThreadMessageMetadata } from "../types.js";
 import { addUsage, finishStep } from "./codex-native.js";
 import { createTiedPiEnv } from "./pi-env.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
@@ -55,6 +60,8 @@ export interface PiRunnerOptions {
   thinkingLevel: ModelThinkingLevel;
   stream?: ConversationStreamOptions;
   sections: readonly PiPromptSection[];
+  /** Test seam: when Pi compacts and how much it keeps word for word, instead of the package's defaults. */
+  compaction?: CompactionSettings;
   /**
    * Test seam: the open Harness, so a suite can close it under a running turn
    * the way a dying process leaves it.
@@ -93,6 +100,16 @@ const FAILURE_TEXT: Record<string, string> = {
   turn_limit: "工具轮数到了上限",
   run_failed: "排在它前面的那一轮失败了",
 };
+
+/**
+ * 手动压缩 reaches an engine that keeps its own transcript as a turn: the user message `/compact`, marked as the
+ * client's request rather than something the user wrote (`POST /threads/:id/compact`).
+ */
+const isCompactRequest = (message: EngineContext["thread"]["messages"][number] | undefined): boolean =>
+  message?.role === "user" && (message.metadata as ThreadMessageMetadata | undefined)?.compactRequested != null;
+
+/** How large a context is, by estimate alone: after a compaction no answer has measured it yet. */
+const estimatedTokens = (messages: readonly Message[]): number => messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
 
 function lastUserText(messages: readonly ModelMessage[]): string {
   const last = messages.findLast((message) => message.role === "user");
@@ -580,6 +597,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
         identity: { attribution: null },
         settings: {
           ...(options.stream != null ? { stream: options.stream } : {}),
+          ...(options.compaction != null ? { compaction: options.compaction } : {}),
           // An input queued behind a run that failed is given back rather than left waiting for a next one.
           afterFailedRun: "withdraw",
         },
@@ -685,13 +703,54 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     closeStream?.();
   };
 
+  /**
+   * 手动压缩: Pi summarizes the old part of the context and places the summary as the context's new start. The turn
+   * is that task and ends when the summary is in the transcript; nothing is submitted, and the model is asked for
+   * nothing but the summary. The turn says how it went: a `compaction` part with the context's size before and
+   * after, or an error naming why nothing was compacted.
+   */
+  const compact = async () => {
+    const tokensBefore = estimateContextTokens([...(await root.context(context)).messages]).tokens;
+    started = true;
+    outstanding += 1;
+    const taskId = await root.compact(undefined, context);
+    void (async () => {
+      const { outcome } = (await harness.waitForTask(taskId, context)).state;
+      if (outcome.status !== "completed") {
+        const detail = outcome.status === "failed" || outcome.status === "faulted" ? outcome.error.message : (outcome.reason ?? outcome.status);
+        throw new Error(`Pi Durable 没有压缩上下文：${detail}`);
+      }
+      const { entryId, submissionId } = outcome.result;
+      if (entryId == null && submissionId == null) {
+        const kept = Math.round((options.compaction?.keepRecentTokens ?? DEFAULT_COMPACTION_POLICY.keepRecentTokens) / 1000);
+        throw new Error(`没有可压缩的内容：Pi Durable 原样保留最近约 ${kept}k token 的对话，这之前还没有可以摘要的部分`);
+      }
+      // An idle conversation places the summary at once; its record says whether it went in.
+      const placed = submissionId != null ? await (await harness.submission(submissionId, context))?.wait(context) : undefined;
+      if (submissionId != null && placed?.status !== "done") throw new Error(`Pi Durable 写好了摘要，但没能放进对话（${placed?.reason ?? "unknown"}）`);
+      const tokensAfter = estimatedTokens((await root.context(context)).messages);
+      emit({ type: "compaction", trigger: "manual", tokensBefore, tokensAfter } satisfies CompactionStreamPart as unknown as Part);
+      outstanding -= 1;
+      settle();
+    })().catch((error) => {
+      outstanding -= 1;
+      fail(error);
+    });
+  };
+
   /** Starts — or picks up — the run this turn's stream follows. */
   const begin = async (messages: readonly ModelMessage[]) => {
     const text = lastUserText(messages);
-    const messageId = ctx.thread.messages.findLast((message) => message.role === "user")?.id;
+    const request = ctx.thread.messages.findLast((message) => message.role === "user");
+    const messageId = request?.id;
     const restart = text.startsWith(RESTART_RESUME_TEXT);
     const live = await harness.snapshot(LiveDoc, root.id, context);
     const baseline = lastEntry;
+    if (isCompactRequest(request)) {
+      // A run a dead process left behind would start up again under the summary: a message continues it first.
+      if (live?.run != null) throw new Error("上一轮还没有跑完：先发一条消息让它继续，结束后再压缩");
+      return compact();
+    }
     started = true;
     if (live?.run != null) {
       // The process that started this run died under it. It continues from its last commit.

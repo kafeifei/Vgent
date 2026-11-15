@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp, type VgentApp } from "../app.js";
 import { RESTART_RESUME_TEXT } from "../restart.js";
 import type { Project, ThreadMessageMetadata, ThreadRecord } from "../types.js";
-import { createPiEngineFactory } from "./pi.js";
+import { createPiEngineFactory, type PiEngineFactoryOptions } from "./pi.js";
 import { createEngineRegistry } from "./registry.js";
 
 /**
@@ -43,13 +43,13 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const factory = () => {
+  const factory = (extra: Partial<PiEngineFactoryOptions> = {}) => {
     const models = createModels();
     models.setProvider(faux.provider);
-    return createPiEngineFactory({ models: { models, model: { provider: faux.provider.id, modelId: "faux-1" } }, onHarness: (harness) => harnesses.push(harness) });
+    return createPiEngineFactory({ models: { models, model: { provider: faux.provider.id, modelId: "faux-1" } }, onHarness: (harness) => harnesses.push(harness), ...extra });
   };
 
-  const start = (): VgentApp => {
+  const start = (extra: Partial<PiEngineFactoryOptions> = {}): VgentApp => {
     const app = createApp({
       dataDir: join(dir, "data"),
       token: TOKEN,
@@ -59,7 +59,7 @@ describe("Pi Durable 引擎 · 经服务端", () => {
       catalogFetch: async () => {
         throw new Error("offline in tests");
       },
-      registry: createEngineRegistry({ pi: factory() }),
+      registry: createEngineRegistry({ pi: factory(extra) }),
     });
     apps.push(app);
     return app;
@@ -123,7 +123,7 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(engines.at(-1)).toEqual({
       id: "pi",
       label: "Pi Durable",
-      capabilities: { approvals: true, askUser: false, planMode: false, compact: false, extensions: false, steer: true, customProviders: true },
+      capabilities: { approvals: true, askUser: false, planMode: false, compact: true, extensions: false, steer: true, customProviders: true },
       options: {},
     });
   });
@@ -175,6 +175,49 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(done.messages).toHaveLength(2);
     expect(toolParts(done.messages[1])[0]).toMatchObject({ state: "output-available", output: { exitCode: 0 } });
     expect(await readFile(join(dir, "out.txt"), "utf8")).toBe("approved\n");
+  });
+
+  it("compacts when asked: the request is a marked turn, and its message carries what the log draws the marker from", async () => {
+    faux.setResponses([fauxAssistantMessage("The capital is Paris."), fauxAssistantMessage("## Goal\nFacts about Paris.")]);
+    // Summarize everything but the newest entry, however short the conversation.
+    const app = start({ compaction: { keepRecentTokens: 0 } });
+    const thread = await task(app);
+    await chat(app, thread.id, [user("u1", "Capital of France?")]);
+    await settled(app, thread.id, "idle");
+
+    expect((await request(app, `/api/threads/${thread.id}/compact`, { method: "POST" })).status).toBe(200);
+    // The request's own turn has to be over, not the one before it.
+    let record = await settled(app, thread.id, "idle");
+    for (let attempt = 0; record.messages.length < 4 && attempt < 250; attempt++) {
+      await sleep(20);
+      record = await settled(app, thread.id, "idle");
+    }
+
+    expect(record.messages.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect((record.messages[2]?.metadata as ThreadMessageMetadata).compactRequested).toBeDefined();
+    expect(record.messages[3]?.parts.filter((part) => part.type === "data-compaction")).toMatchObject([{ data: { trigger: "manual", tokensBefore: expect.any(Number), tokensAfter: expect.any(Number) } }]);
+    // The turn ended the way the log reads as done, with no reply of the model's in it.
+    expect((record.messages[2]?.metadata as ThreadMessageMetadata).run).toMatchObject({ stopReason: "response", finishReason: "stop" });
+    expect(record.messages[3]?.parts.some((part) => part.type === "text")).toBe(false);
+    expect(faux.state.callCount).toBe(2);
+  });
+
+  it("says why when there is nothing to compact, and leaves the task usable", async () => {
+    faux.setResponses([fauxAssistantMessage("The capital is Paris.")]);
+    const app = start();
+    const thread = await task(app);
+    await chat(app, thread.id, [user("u1", "Capital of France?")]);
+    await settled(app, thread.id, "idle");
+
+    expect((await request(app, `/api/threads/${thread.id}/compact`, { method: "POST" })).status).toBe(200);
+    const failed = await settled(app, thread.id, "error");
+    expect(failed.error).toContain("没有可压缩的内容");
+    expect((failed.messages[2]?.metadata as ThreadMessageMetadata).turnEnd).toMatchObject({ status: "error" });
+
+    faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}`)]);
+    const chunks = await chat(app, thread.id, [...failed.messages, user("u2", "And its river?")]);
+    expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe("Users: Capital of France? | And its river?");
+    await settled(app, thread.id, "idle");
   });
 
   it("stops a running turn and takes the next message as a fresh one", async () => {

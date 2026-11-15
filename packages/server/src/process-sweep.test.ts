@@ -224,6 +224,42 @@ describe("what an earlier server left running, when the next one starts", () => 
     expect((await f.threads.loadHarnessState(f.thread.id))?.continueFrom).toBeUndefined();
   });
 
+  it("停止 on a turn an earlier server froze ends its runtime, closes its card and leaves the task 已中断", async () => {
+    const frozen = leftover();
+    const f = await fixture();
+    await f.threads.update(f.thread.id, { status: "awaiting-approval", messages: awaitingApproval() });
+    await f.threads.saveHarnessState(f.thread.id, suspended(f.thread.id, "turn-now"));
+    await plant(dir, [{ process: frozen, owner: f.thread.id, kept: "turn-now" }]);
+    const app = f.start();
+    await f.booted(app);
+    expect(groupAlive(frozen.pid)).toBe(true);
+
+    const response = await app.app.request(`/api/chat/${f.thread.id}/stop`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(204);
+    const stopped = (await f.threads.get(f.thread.id))!;
+    expect(stopped.status).toBe("interrupted");
+    expect(stopped.messages.at(-1)!.parts[0]).toMatchObject({ state: "output-error" });
+    expect(groupAlive(frozen.pid)).toBe(false);
+    expect((await f.threads.loadHarnessState(f.thread.id))?.continueFrom).toBeUndefined();
+    // No engine was built to do it.
+    expect(f.fake.created).toHaveLength(0);
+  });
+
+  it("停止 on a turn that was only waiting in the record closes its card too", async () => {
+    const f = await fixture();
+    // The in-house engine keeps the whole turn in the record: the boot leaves its card open.
+    const waiting = await f.threads.create({ projectId: f.thread.projectId, engine: "vgent", title: "等在记录里" });
+    await f.threads.update(waiting.id, { status: "awaiting-approval", messages: awaitingApproval() });
+    const app = f.start();
+    await f.booted(app);
+    expect((await f.threads.get(waiting.id))!.status).toBe("awaiting-approval");
+    const response = await app.app.request(`/api/chat/${waiting.id}/stop`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(204);
+    const stopped = (await f.threads.get(waiting.id))!;
+    expect(stopped.status).toBe("interrupted");
+    expect(stopped.messages.at(-1)!.parts[0]).toMatchObject({ state: "output-error" });
+  });
+
   it("makes the turn that continues a crashed task wait until the old processes are gone", async () => {
     const old = leftover();
     const f = await fixture(() => [old.pid]);

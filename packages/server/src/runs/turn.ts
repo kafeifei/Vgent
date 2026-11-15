@@ -218,21 +218,54 @@ export function createTurnRunner(
     // reader stuck behind a large thread's save queues one full copy per chunk.
     // A save still in flight just means a later chunk starts the next one; the
     // final save after the stream always lands last.
+    //
+    // A chunk that arrives inside the interval, or behind a save in flight, is
+    // not left to the next chunk to be written: that next chunk can be a long
+    // way off. A command that starts right after the model announced it sends
+    // nothing until it ends, and for all that time the record would not show
+    // the call — to a page that reads it, or to the next process if this one
+    // dies. So what was held back is written when the interval is up.
     let saving: Promise<void> | undefined;
+    let unsaved = false;
+    let trailing: NodeJS.Timeout | undefined;
+    const saveLatest = (): void => {
+      const message = assistant;
+      if (message == null) return;
+      unsaved = false;
+      lastPersistedAt = Date.now();
+      saving = persist(message)
+        .catch((error) => log.warn(`中途保存线程 ${thread.id} 失败`, error))
+        .finally(() => {
+          saving = undefined;
+          if (unsaved) saveLater();
+        });
+    };
+    const saveLater = (): void => {
+      if (trailing != null) return;
+      trailing = setTimeout(() => {
+        trailing = undefined;
+        // A save in flight picks this up when it is done.
+        if (unsaved && saving == null) saveLatest();
+      }, Math.max(0, lastPersistedAt + PERSIST_INTERVAL_MS - Date.now()));
+      trailing.unref?.();
+    };
     const reader = (async () => {
-      for await (const message of readUIMessageStream({
-        stream: run.hub.subscribe(),
-        ...(seed != null ? { message: seed.message } : {}),
-        onError: (error) => log.warn(`重建线程 ${thread.id} 的助手消息出错`, error),
-      })) {
-        assistant = message;
-        const now = Date.now();
-        if (saving == null && now - lastPersistedAt >= PERSIST_INTERVAL_MS) {
-          lastPersistedAt = now;
-          saving = persist(message)
-            .catch((error) => log.warn(`中途保存线程 ${thread.id} 失败`, error))
-            .finally(() => { saving = undefined; });
+      try {
+        for await (const message of readUIMessageStream({
+          stream: run.hub.subscribe(),
+          ...(seed != null ? { message: seed.message } : {}),
+          onError: (error) => log.warn(`重建线程 ${thread.id} 的助手消息出错`, error),
+        })) {
+          assistant = message;
+          unsaved = true;
+          if (saving == null && Date.now() - lastPersistedAt >= PERSIST_INTERVAL_MS) saveLatest();
+          else saveLater();
         }
+      } finally {
+        // The turn's own closing write is the last word from here on.
+        clearTimeout(trailing);
+        trailing = undefined;
+        unsaved = false;
       }
       await saving;
     })();

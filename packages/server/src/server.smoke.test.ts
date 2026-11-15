@@ -415,7 +415,7 @@ describe("@vgent/server (smoke)", () => {
           if (commandStarted) break;
           await sleep(250);
         }
-        if (!commandStarted) throw new Error(`Codex command did not start: ${lastRecord?.status}: ${lastRecord?.error ?? "no error"}`);
+        if (!commandStarted) throw new Error(`Codex command did not start: ${lastRecord?.status}: ${lastRecord?.error ?? "no error"}: ${JSON.stringify(lastRecord?.messages.at(-1)?.parts.map((part) => [part.type, "state" in part ? part.state : undefined, "text" in part ? part.text.slice(0, 80) : undefined]))}`);
         const accepted = (await (await postJson(app, `/api/threads/${threadId}/queue`, { text: "Change the final answer to B. Do not say A.", mode: "steer" })).json()) as ThreadRecord;
         expect(accepted.queue?.[0]).toMatchObject({ mode: "steer", accepted: true });
         const reply = await replyPromise;

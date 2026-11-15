@@ -998,6 +998,51 @@ describe("run lifecycle", () => {
     expect(body.error.message).toBe("消息格式不合法：第 2 条消息的 tool-read 一步");
   });
 
+  it("writes down a call that starts right behind the text, though nothing follows it until it ends", async () => {
+    const dir = await tempDir();
+    let release = () => {};
+    const factory: EngineFactoryOverride = {
+      async create() {
+        return {
+          hasUnfinishedTurn: () => false,
+          async finish() {},
+          async destroy() {},
+          async stream() {
+            return {
+              stream: new ReadableStream<TextStreamPart<ToolSet>>({
+                start(controller) {
+                  // The announcement and the call arrive within one save interval; then the command runs, in silence.
+                  controller.enqueue({ type: "start" });
+                  controller.enqueue({ type: "start-step", request: {}, warnings: [] } as unknown as TextStreamPart<ToolSet>);
+                  controller.enqueue({ type: "text-start", id: "t1" });
+                  controller.enqueue({ type: "text-delta", id: "t1", text: "先跑一下。" });
+                  controller.enqueue({ type: "text-end", id: "t1" });
+                  controller.enqueue({ type: "tool-call", toolCallId: "call-1", toolName: "bash", input: { command: "sleep 600" }, providerExecuted: true, dynamic: true } as TextStreamPart<ToolSet>);
+                  release = () => controller.close();
+                },
+              }),
+            };
+          },
+        } satisfies EngineRunner;
+      },
+    };
+    const app = makeApp(dir, factory, 100);
+    const thread = await setupThread(app, dir);
+    const post = postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "跑个久的")] });
+
+    // Read from the record, as a page opening the task — or the next process after a crash — would.
+    let call: unknown;
+    for (let attempt = 0; attempt < 300 && call == null; attempt++) {
+      await sleep(20);
+      call = (await getThread(app, thread.id)).messages.at(-1)?.parts.find(isToolUIPart);
+    }
+    expect(call).toMatchObject({ toolCallId: "call-1", state: "input-available", input: { command: "sleep 600" } });
+
+    await postJson(app, `/api/chat/${thread.id}/stop`, {});
+    release();
+    await readSse(await post);
+  });
+
   it("releases the slot when a stopped engine ignores its abort signal", async () => {
     const dir = await tempDir();
     let release = () => {};

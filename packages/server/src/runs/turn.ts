@@ -333,9 +333,17 @@ export function createTurnRunner(
         // nothing yet. An answer that continues a turn never ends them here,
         // whichever runner picks it up.
         if (!continuesTurn) await endBackground(thread.id);
-        // Read after the abandon path above, so a cleared `continueFrom` is
-        // really gone by the time the runner could act on it.
-        const harnessState = await threads.loadHarnessState(thread.id);
+        // A fresh prompt abandons a turn an earlier server froze, too. No
+        // runner is parked for it here — its bridge is only a process that
+        // server left running — so the state that points at it is cleared and
+        // the bridge ended before this turn starts on the same files.
+        // Read after the abandon paths, so a cleared `continueFrom` is really
+        // gone by the time the runner could act on it.
+        let harnessState = await threads.loadHarnessState(thread.id);
+        if (!continuesTurn && harnessState?.continueFrom != null) {
+          await writeRun(() => clearContinueFrom(thread.id));
+          harnessState = await threads.loadHarnessState(thread.id);
+        }
         // 运行模式 is global and read here, at turn start: an engine that cannot
         // ask runs 全自动 whatever the setting says.
         const permission = effectivePermission(factory.descriptor.capabilities, await settings.get());

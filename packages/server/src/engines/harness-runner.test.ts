@@ -53,10 +53,13 @@ describe("shared harness runner", () => {
     const f = fixture();
     f.runtime.session.hasUnfinishedTurn.mockReturnValue(true);
     expect(f.runner.hasUnfinishedTurn()).toBe(true);
-    expect(await f.runner.suspend!()).toEqual({
+    const state = await f.runner.suspend!();
+    expect(state).toEqual({
       version: 1, sessionId: "thread-1", resumeFrom: f.resumeFrom,
-      continueFrom: f.continueFrom, updatedAt: expect.any(String),
+      continueFrom: f.continueFrom, keptRuntime: expect.any(String), updatedAt: expect.any(String),
     });
+    // The runtime it leaves running is kept under the very name the state carries.
+    expect(f.runtime.suspend).toHaveBeenCalledExactlyOnceWith(state.keptRuntime);
     await f.runner.destroy();
     await f.runner.finish();
     expect(f.runtime.stop).not.toHaveBeenCalled();

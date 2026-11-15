@@ -1,7 +1,9 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { endKeptProcesses } from "@vgent/lifeline";
 import { deleteCheckpoints } from "./checkpoints.js";
 import { isNoProject, scratchDirOf } from "./no-project.js";
+import { processRegistryDir } from "./paths.js";
 import type { RunManager } from "./runs.js";
 import type { DraftStore } from "./store/drafts.js";
 import type { PlanStore } from "./store/plans.js";
@@ -35,6 +37,8 @@ export function createThreadDeletion(deps: {
   const deleteThread = async (id: string): Promise<void> => {
     await runs.waitForIdleOperation(id);
     await runs.stop(id);
+    // A turn an earlier server froze has no run to stop, only a bridge that server left running for it.
+    await endKeptProcesses({ root: processRegistryDir(dataDir), owner: id }).catch((error: unknown) => log.warn(`结束线程 ${id} 挂起的运行时失败`, error));
     // A pending worktree or archive move must finish before removal can inspect its directory.
     await pendingWorkspaces.get(id);
     await waitForTransition(id);

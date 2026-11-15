@@ -5,6 +5,7 @@
  * Nothing here handles a request or decides anything about a task.
  */
 import { harnessBootstrapRecipe } from "@vgent/engines";
+import { sweepProcesses } from "@vgent/lifeline";
 import { createModelIndex } from "@vgent/providers";
 import { type LanguageModel } from "ai";
 import { Hono } from "hono";
@@ -27,6 +28,7 @@ import { createIntegrator, type Integrator } from "./integrate.js";
 import type { KeepAwake } from "./keep-awake.js";
 import { createModelListing } from "./model-listing.js";
 import { createModelCatalog } from "./models.js";
+import { processRegistryDir } from "./paths.js";
 import { createQueueStore } from "./queue.js";
 import { createHostStores } from "./remote/policy.js";
 import { registerRemoteRoutes } from "./remote/routes.js";
@@ -135,6 +137,28 @@ export function createApp(options: CreateAppOptions): VgentApp {
   const catalog = createCatalogStore(dataDir, { log, ...(options.catalogFetch != null ? { fetch: options.catalogFetch } : {}) });
   const queue = createQueueStore(threads);
   let invalidateModels = () => {};
+
+  // What an earlier server of this data directory left running is ended
+  // before this one starts anything of its own: an engine process that
+  // outlived a crash would otherwise work on the same files as the turn that
+  // continues its task. The one thing spared is the runtime of a turn that
+  // was frozen on purpose (`EngineRunner.suspend`), and only while the stored
+  // state that names it still stands. Nothing is started — no turn, no
+  // runtime repair, no worktree — until this has settled; it never rejects.
+  const swept = sweepProcesses({
+    root: processRegistryDir(dataDir),
+    keep: async (entry) => {
+      if (entry.owner == null || entry.kept == null) return false;
+      const state = await threads.loadHarnessState(entry.owner).catch(() => undefined);
+      return state?.continueFrom != null && state.keptRuntime === entry.kept;
+    },
+  }).then(
+    (result) => {
+      for (const entry of result.ended) log.warn(`已结束上次运行遗留的进程 ${entry.pid}（${entry.kind}${entry.owner != null ? `，任务 ${entry.owner}` : ""}）`);
+      for (const entry of result.lingering) log.warn(`上次运行遗留的进程 ${entry.pid}（${entry.kind}）已发 SIGKILL，但仍在进程表里`);
+    },
+    (error: unknown) => log.warn("清理上次运行遗留的进程失败", error),
+  );
   const accounts = createAccountService({
     dataDir,
     registry: options.accountRegistry ?? createAccountRegistry(dataDir, log),
@@ -218,7 +242,8 @@ export function createApp(options: CreateAppOptions): VgentApp {
   // start, and a new adapter recipe would pull its CLI back to the adapter's
   // pins; putting both in order is the first thing a new run does, asked or
   // not, and no session is created before it is over.
-  const runtimeReady = harnessRuntime.recover();
+  // After the sweep: an install the last server was in the middle of may still be writing.
+  const runtimeReady = swept.then(() => harnessRuntime.recover());
 
   const { pendingWorkspaces, whenWorkspaceReady, setupWorkspace, createDeferredWorkspace, createWorkspaceNow } = createWorkspaceCreation({
     dataDir, threads, log,
@@ -229,6 +254,8 @@ export function createApp(options: CreateAppOptions): VgentApp {
   const runs = createRunManager({
     whenWorkspaceReady,
     whenEngineReady: async (engine) => {
+      // Every engine, the in-house one included: no turn starts next to a process the last server left.
+      await swept;
       if (isHarnessEngineId(engine)) {
         await runtimeReady;
         if (options.autoUpgradeRuntimes === true) await harnessRuntime.install(engine);
@@ -298,9 +325,10 @@ export function createApp(options: CreateAppOptions): VgentApp {
 
   // Boot recovery starts here, once everything it reaches for exists. A route
   // that creates or starts something waits for `recovered`.
-  const recovered = startBoot({
+  const booted = startBoot({
     dataDir, threads, projects, registry, log, runs, changeStatsFor, isLive, resumeTransitions, trimWorktrees,
   });
+  const recovered = Promise.all([swept, booted]).then(() => {});
 
   const app = new Hono();
 

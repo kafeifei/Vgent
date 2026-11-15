@@ -533,6 +533,13 @@ export interface HarnessState {
    * or clears it.
    */
   continueFrom?: HarnessAgentContinueTurnState;
+  /**
+   * The name the suspended turn's processes were kept under when the server
+   * that froze it let them outlive it (`ProcessEntry.kept`). A new server
+   * leaves a kept process alone exactly while a `continueFrom` stored with
+   * this name still stands; everything else an earlier instance left is ended.
+   */
+  keptRuntime?: string;
   updatedAt: string;
 }
 

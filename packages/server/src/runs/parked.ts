@@ -1,10 +1,12 @@
 /** Engines parked on the human: giving one up, and the suspended turn its harness file still promises. */
+import { endKeptProcesses } from "@vgent/lifeline";
+import { processRegistryDir } from "../paths.js";
 import type { RunContext } from "./context.js";
 import { STOP_INTERRUPT_TEXT } from "./texts.js";
 import { closePendingToolParts } from "./tool-parts.js";
 
-export function createParkedEngines(ctx: Pick<RunContext, "threads" | "parked" | "options" | "log" | "endBackground">) {
-  const { threads, parked, options, log, endBackground } = ctx;
+export function createParkedEngines(ctx: Pick<RunContext, "threads" | "parked" | "options" | "log" | "endBackground" | "dataDir">) {
+  const { threads, parked, options, log, endBackground, dataDir } = ctx;
 
   /**
    * Forget a suspended turn. `continueFrom` on disk is a promise that some
@@ -12,14 +14,26 @@ export function createParkedEngines(ctx: Pick<RunContext, "threads" | "parked" |
    * once attaching to it failed — that promise is false and the file must not
    * tempt the next turn into attaching again. Whatever `resumeFrom` the file
    * carries is kept: that one is still the last finished turn.
+   *
+   * The runtime the promise was about goes with it. A turn frozen by an earlier
+   * server left its bridge running on purpose; given up on, that bridge is a
+   * process nobody will ever stop, and it is ended here — before the turn that
+   * replaces it starts on the same files.
    */
   const clearContinueFrom = async (threadId: string): Promise<void> => {
     const state = await threads.loadHarnessState(threadId).catch(() => undefined);
-    if (state?.continueFrom == null) return;
-    const { continueFrom: _dropped, ...rest } = state;
-    await threads
-      .saveHarnessState(threadId, { ...rest, updatedAt: new Date().toISOString() })
-      .catch((error) => log.warn(`清除线程 ${threadId} 的续跑状态失败`, error));
+    if (state?.continueFrom != null) {
+      const { continueFrom: _dropped, keptRuntime: _name, ...rest } = state;
+      await threads
+        .saveHarnessState(threadId, { ...rest, updatedAt: new Date().toISOString() })
+        .catch((error) => log.warn(`清除线程 ${threadId} 的续跑状态失败`, error));
+    }
+    await endKeptProcesses({ root: processRegistryDir(dataDir), owner: threadId }).then(
+      (ended) => {
+        if (ended > 0) log.info(`线程 ${threadId} 挂起的运行时已结束（${ended} 个进程组）`);
+      },
+      (error) => log.warn(`结束线程 ${threadId} 挂起的运行时失败`, error),
+    );
   };
 
   /** Release a parked engine and close the tool parts its turn left hanging. */

@@ -114,8 +114,8 @@ export function createTurnStops(
     ctx.shuttingDown = true;
     // A start not yet committed gives up now instead of being waited for: one
     // waiting on a worktree's setup could hold the quit for ten minutes, long
-    // past the desktop shell's patience (it kills after 20 s, and the engines
-    // are orphaned). Nothing of the user's is lost with it — a message goes
+    // past the desktop shell's patience (it kills after 20 s, and every engine
+    // dies with the server, mid-turn). Nothing of the user's is lost with it — a message goes
     // back into the queue for the next launch (`keepForNextLaunch`,
     // `runQueued`), and a 自动继续 keeps its intent.
     const spared = new Map<string, LiveRun>();
@@ -163,7 +163,10 @@ export function createTurnStops(
       }),
     );
     // A turn parked on a stateless engine is kept for the next launch, but
-    // nothing it left running is: no process of ours outlives this one.
+    // nothing it left running is: no process of ours outlives this one. The
+    // one exception is the runtime `suspend()` froze above — released from this
+    // process there, on purpose; everything else is tied to it and goes when
+    // it does, whether or not it was stopped here first.
     await background.endAll().catch((error: unknown) => log.warn("停止后台命令失败", error));
   };
 

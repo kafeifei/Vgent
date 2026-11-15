@@ -49,6 +49,12 @@ export interface EngineRunner {
    * *graceful* shutdown. The caller persists the returned state; this runner is
    * dead afterwards (`finish()` / `destroy()` become no-ops).
    *
+   * It is the one place a process this server started is let outlive it.
+   * Everything else is tied to the server's life; the frozen runtime is
+   * released from that here and recorded as kept under the state's
+   * `keptRuntime`, and the next server leaves it alone exactly while a stored
+   * `continueFrom` still carries that name.
+   *
    * Only a stateful engine whose runtime can outlive this process implements
    * it. Absent, or rejected, means the parked turn has to be interrupted.
    */

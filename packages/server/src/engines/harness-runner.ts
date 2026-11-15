@@ -7,6 +7,7 @@ import {
 import type { HarnessAgentContinueTurnState, HarnessAgentResumeSessionState } from "@vgent/engines";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
+import { randomUUID } from "node:crypto";
 import { stripDeniedApprovalResults } from "./harness-messages.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 
@@ -15,7 +16,8 @@ export interface HarnessSessionRuntime {
   harnessAgent: Pick<HarnessAgent<any, any, any, any, any>, "stream" | "continueStream" | "experimental_steer">;
   session: HarnessAgentSession;
   stop(): Promise<HarnessAgentResumeSessionState>;
-  suspend(): Promise<HarnessAgentContinueTurnState>;
+  /** Freezes the turn and lets its runtime outlive this process, recorded as kept under `keepAs`. */
+  suspend(keepAs?: string): Promise<HarnessAgentContinueTurnState>;
   dispose(): Promise<void>;
 }
 
@@ -148,12 +150,17 @@ export function createHarnessRunner(options: {
       if (ended) throw new Error(`${label} 引擎已经结束，无法挂起 (thread ${ctx.thread.id})`);
       ended = true;
       try {
-        const continueFrom = await engine.suspend();
+        // The one thing this server starts that may outlive it. The name ties the
+        // processes it leaves running to the state that says why: once that
+        // state is gone or names another turn, they are a leftover like any other.
+        const keptRuntime = randomUUID();
+        const continueFrom = await engine.suspend(keptRuntime);
         return {
           version: 1,
           sessionId: ctx.thread.id,
           ...(ctx.harnessState?.resumeFrom != null ? { resumeFrom: ctx.harnessState.resumeFrom } : {}),
           continueFrom,
+          keptRuntime,
           updatedAt: new Date().toISOString(),
         };
       } catch (error) {

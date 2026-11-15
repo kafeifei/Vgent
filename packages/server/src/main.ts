@@ -10,9 +10,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
+import { openProcessRegistry } from "@vgent/lifeline";
 import { createApp } from "./app.js";
 import { acquireInstanceLock, INSTANCE_LOCKED_EXIT_CODE, InstanceLockedError } from "./instance-lock.js";
-import { DEFAULT_DATA_DIR, resolveDataDir } from "./paths.js";
+import { DEFAULT_DATA_DIR, processRegistryDir, resolveDataDir } from "./paths.js";
 import { writeJsonAtomic } from "./store/atomic-file.js";
 import { consoleLogger, type ConnectionInfo } from "./types.js";
 
@@ -167,7 +168,12 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   // Before `createApp`: loading the store runs migrations and rewrites files, so
   // this process must own the data directory before it touches anything in it.
   const releaseLock = await acquireInstanceLock(dataDir);
+  let processes: ReturnType<typeof openProcessRegistry> | undefined;
   try {
+    // From here on every process this server starts for a task is written down
+    // under this instance, for the server that comes after it (`createApp`
+    // sweeps what earlier instances left). After the lock: only its owner may record.
+    const registry = (processes = openProcessRegistry(processRegistryDir(dataDir)));
     const token = restartToken ?? randomBytes(32).toString("hex");
     let localUrl: string | undefined;
     let remote: RemoteService | undefined;
@@ -260,6 +266,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
           (server as { closeAllConnections?: () => void }).closeAllConnections?.();
         });
         await rm(connectionPath, { force: true }).catch(() => {});
+        // A record still there names something the stop above did not end: it
+        // dies as this process exits, and the next start checks that it did.
+        registry.close();
         await releaseLock().catch((error) => console.error("释放实例锁失败", error));
         process.exit(0);
       })();
@@ -273,6 +282,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     // Anything between taking the lock and handing the process over to `stop` —
     // a port already in use, an unreadable data directory — must not leave the
     // lock behind for the next launch to trip over.
+    processes?.close();
     await releaseLock().catch(() => {});
     throw error;
   }

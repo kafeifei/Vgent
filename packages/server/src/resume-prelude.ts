@@ -44,19 +44,12 @@ export function withPrelude(stream: ReadableStream<UIMessageChunk>, seed: UIMess
         controller.close();
         return;
       }
-      if (started) {
-        controller.enqueue(value);
-        return;
-      }
-      started = true;
-      // `start` names the message; the prelude builds it. A stream that opens
-      // with anything else still gets the prelude first.
-      if (value.type === "start") {
-        controller.enqueue(value);
+      controller.enqueue(value);
+      // `start` names the message; the prelude builds it, right behind. What
+      // comes before `start` (the mark of an empty replay) is passed on as it is.
+      if (!started && value.type === "start") {
+        started = true;
         pending = messageChunks(seed);
-      } else {
-        pending = [...messageChunks(seed), value];
-        controller.enqueue(pending.shift() as UIMessageChunk);
       }
     },
     cancel: (reason) => reader.cancel(reason),

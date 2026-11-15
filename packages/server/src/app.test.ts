@@ -202,7 +202,9 @@ async function waitForStreamedChunk(app: VgentApp, threadId: string): Promise<vo
   const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  while (!buffer.includes("data: ")) {
+  // A chunk of the turn itself: the mark of where the replay ends comes first when nothing was streamed yet.
+  const streamed = () => buffer.split("\n").some((line) => line.startsWith("data: ") && !line.includes('"data-replayed"'));
+  while (!streamed()) {
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -264,7 +266,10 @@ describe("createApp", () => {
 
     const [postChunks, reconnectChunks] = await Promise.all([readSse(await post), readSse(reconnect)]);
     expect(textOf(postChunks)).toBe("你好世界来自假引擎");
-    expect(reconnectChunks).toEqual(postChunks);
+    // The same chunks, plus the one mark that says where what it missed ends.
+    expect(reconnectChunks.filter((chunk) => chunk.type !== "data-replayed")).toEqual(postChunks);
+    expect(reconnectChunks.filter((chunk) => chunk.type === "data-replayed")).toHaveLength(1);
+    expect(postChunks.some((chunk) => chunk.type === "data-replayed")).toBe(false);
 
     const record = await waitForStatus(app, thread.id, "idle");
     expect(record.messages).toHaveLength(2);

@@ -298,8 +298,9 @@ export function createRunManager(options: {
       // needs. Only "no run at all" is a 204.
       const run = runs.get(threadId);
       if (run == null) return undefined;
-      // Joined, not started: the replay has to build the whole message.
-      return withPrelude(run.hub.subscribe(signal), run.seed);
+      // Joined, not started: the replay has to build the whole message, and
+      // says where it ends so the page can apply it in one go.
+      return withPrelude(run.hub.subscribe(signal, { markReplayed: true }), run.seed);
     },
 
     isRunning(threadId) {

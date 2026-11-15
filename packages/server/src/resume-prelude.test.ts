@@ -92,6 +92,16 @@ describe("withPrelude", () => {
     expect(message?.parts.find((part) => part.type === "tool-askUserQuestions")).toMatchObject({ state: "output-available", output: { answers: ["蓝色"] } });
   });
 
+  it("puts the message behind `start`, wherever that comes: an empty replay's mark may precede it", async () => {
+    const marked: UIMessageChunk[] = [{ type: "data-replayed", data: {}, transient: true }, ...continuation];
+    const chunks: UIMessageChunk[] = [];
+    for await (const chunk of withPrelude(streamOf(marked), answered)) chunks.push(chunk);
+    expect(chunks.slice(0, 3).map((chunk) => chunk.type)).toEqual(["data-replayed", "start", "start-step"]);
+    const { message, errors } = await joined(withPrelude(streamOf(marked), answered));
+    expect(errors).toEqual([]);
+    expect(message?.parts.find((part) => part.type === "tool-bash")).toMatchObject({ state: "output-available" });
+  });
+
   it("leaves a turn that builds its own message alone", async () => {
     const fresh: UIMessageChunk[] = [
       { type: "start", messageId: "m3" },

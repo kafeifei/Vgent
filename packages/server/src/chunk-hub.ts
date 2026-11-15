@@ -22,8 +22,20 @@ export interface ChunkHub {
   /** Close every part left open by a stopped or failed turn, as chunks. */
   interrupt(errorText: string): void;
   close(): void;
-  subscribe(signal?: AbortSignal): ReadableStream<UIMessageChunk>;
+  /**
+   * `markReplayed`: say where the replay ends — one {@link REPLAYED_CHUNK}
+   * after the chunks that were already buffered when the subscriber came. For a
+   * page joining a turn under way, which can then apply the whole backlog in
+   * one go instead of redrawing the message from empty, chunk by chunk.
+   */
+  subscribe(signal?: AbortSignal, options?: { markReplayed?: boolean }): ReadableStream<UIMessageChunk>;
 }
+
+/**
+ * 「What came before this was already there when you joined.」 Transient: it is
+ * not part of the message, and a client that does not know it ignores it.
+ */
+export const REPLAYED_CHUNK: UIMessageChunk = { type: "data-replayed", data: {}, transient: true };
 
 const TERMINAL_TOOL_STATES = new Set(["output-available", "output-error", "output-denied"]);
 
@@ -109,8 +121,11 @@ export function createChunkHub(): ChunkHub {
       wake();
     },
 
-    subscribe(signal) {
+    subscribe(signal, options) {
       let index = 0;
+      /** Everything before this index was buffered before the subscriber came. */
+      const backlog = buffer.length;
+      let marked = options?.markReplayed !== true;
       let controller: ReadableStreamDefaultController<UIMessageChunk> | undefined;
       let notify = () => {};
       let done = false;
@@ -136,7 +151,20 @@ export function createChunkHub(): ChunkHub {
           const chunk = buffer[index++];
           if (chunk === undefined) continue;
           try {
+            if (!marked && index > backlog) {
+              marked = true;
+              controller.enqueue(REPLAYED_CHUNK);
+            }
             controller.enqueue(chunk);
+          } catch {
+            stop();
+            return;
+          }
+        }
+        if (!marked && index >= backlog) {
+          marked = true;
+          try {
+            controller.enqueue(REPLAYED_CHUNK);
           } catch {
             stop();
             return;

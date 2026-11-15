@@ -1,8 +1,9 @@
 import { Chat } from "@ai-sdk/react";
-import { DefaultChatTransport, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
+import { DefaultChatTransport, isToolUIPart, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
 import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } from "./api";
 import { shouldSendAutomatically } from "./autoSend";
 import { chatRequestBody, stillOpen } from "./chatRequest";
+import { replayAtOnce } from "./replayAtOnce";
 import type { ChatRequestBody, ThreadRecord, ThreadStatus, ThreadSummary, TurnAnswers } from "./types";
 import { LIVE_STATUSES } from "./types";
 
@@ -112,6 +113,14 @@ async function startCancellation(response: Response): Promise<ApiError | undefin
  * satisfies: the SDK would post the continuation again, undoing the stop.
  */
 const cancelledStart = (): DOMException => new DOMException("The turn was stopped before it started", "AbortError");
+
+/** `DefaultChatTransport`, with a joined stream's backlog applied in one go — see `replayAtOnce`. */
+class JoiningTransport extends DefaultChatTransport<UIMessage> {
+  override async reconnectToStream(options: Parameters<DefaultChatTransport<UIMessage>["reconnectToStream"]>[0]): Promise<ReadableStream<UIMessageChunk> | null> {
+    const stream = await super.reconnectToStream(options);
+    return stream == null ? null : replayAtOnce(stream);
+  }
+}
 
 /**
  * One official `Chat` per thread id, ported from freecode's `TaskChats`.
@@ -272,7 +281,7 @@ export class ThreadChats {
   private build(threadId: string): Chat<UIMessage> {
     const generation = this.generation;
     const headers = authHeaders(this.token);
-    const transport = new DefaultChatTransport<UIMessage>(
+    const transport = new JoiningTransport(
       {
         api: `/api/chat/${threadId}`,
         headers,

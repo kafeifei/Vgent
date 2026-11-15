@@ -22,6 +22,28 @@ describe("createChunkHub", () => {
     expect(await drain(late)).toEqual(hub.chunks);
   });
 
+  it("marks, for a subscriber that asks, where what was already buffered ends", async () => {
+    const hub = createChunkHub();
+    hub.publish({ type: "start", messageId: "m1" });
+    hub.publish({ type: "text-start", id: "t1" });
+    const joined = hub.subscribe(undefined, { markReplayed: true });
+    const plain = hub.subscribe();
+    hub.publish({ type: "text-delta", id: "t1", delta: "hi" });
+    hub.close();
+
+    expect((await drain(joined)).map((chunk) => chunk.type)).toEqual(["start", "text-start", "data-replayed", "text-delta"]);
+    // Nobody else is told: the turn's own reader and the request that started it get the chunks alone.
+    expect(await drain(plain)).toEqual(hub.chunks);
+
+    // Nothing buffered yet, or a turn that is already over: the mark still comes, once.
+    const empty = createChunkHub();
+    const early = empty.subscribe(undefined, { markReplayed: true });
+    empty.publish({ type: "start", messageId: "m2" });
+    empty.close();
+    expect((await drain(early)).map((chunk) => chunk.type)).toEqual(["data-replayed", "start"]);
+    expect((await drain(empty.subscribe(undefined, { markReplayed: true }))).map((chunk) => chunk.type)).toEqual(["start", "data-replayed"]);
+  });
+
   it("gives two subscribers the identical sequence", async () => {
     const hub = createChunkHub();
     const early = hub.subscribe();

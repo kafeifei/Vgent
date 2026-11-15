@@ -74,6 +74,7 @@ import { createParkedEngines } from "./runs/parked.js";
 import { createRecoveryResume } from "./runs/resume.js";
 import { createTurnStarts } from "./runs/start.js";
 import { createSteerDelivery } from "./runs/steers.js";
+import { withPrelude } from "./resume-prelude.js";
 import { createTurnStops } from "./runs/stop.js";
 import {
   ABANDONED_TURN_TEXT,
@@ -297,7 +298,8 @@ export function createRunManager(options: {
       // needs. Only "no run at all" is a 204.
       const run = runs.get(threadId);
       if (run == null) return undefined;
-      return run.hub.subscribe(signal);
+      // Joined, not started: the replay has to build the whole message.
+      return withPrelude(run.hub.subscribe(signal), run.seed);
     },
 
     isRunning(threadId) {

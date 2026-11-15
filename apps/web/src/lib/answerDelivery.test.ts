@@ -104,7 +104,7 @@ function scriptedEngine(options: { stateless?: boolean } = {}) {
           const parts = async function* (): AsyncGenerator<unknown> {
             yield { type: "start" };
             if (last?.role === "tool") {
-              // In the order a real continuation is replayed in (`resumeChunks.test.ts`):
+              // In the order a real continuation is replayed in (`resume-prelude.test.ts`, server side):
               // the verdicts first, then what came of each call, and only then the next step.
               const requested = requestedCalls(messages);
               const answered = (Array.isArray(last.content) ? last.content : []).flatMap((part) => {
@@ -402,6 +402,63 @@ describe("an answer the server refused", () => {
     expect(states(here.chat.messages.at(-1))).toEqual(["input-available"]);
     expect(states((await w.record()).messages.at(-1))).toEqual(["input-available"]);
     expect(JSON.stringify(here.chat.messages)).not.toContain("蓝色");
+  });
+});
+
+describe("a second page opens the task while the answered turn is still going", () => {
+  const shape = (message: UIMessage | undefined) => (message?.parts ?? []).map((part) => [part.type, "state" in part ? part.state : undefined]);
+
+  it("an approval answered: it shows the call from before the answer and what came of it, as the record has them", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[审批] 跑一下");
+    const [card] = approvalIds(here.chat.messages.at(-1));
+
+    w.engine.hold();
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(async () => expect((await w.record()).status).toBe("running"), { timeout: 15_000 });
+
+    const there = w.client(REMOTE);
+    await there.sync();
+    await there.ready();
+    await vi.waitFor(() => expect(there.chat.status).toBe("streaming"), { timeout: 15_000 });
+    // Mid-turn it already shows the call, not an empty message.
+    expect(tools(there.chat.messages.at(-1)).map((part) => part.toolCallId)).toEqual(tools(here.chat.messages.at(-1)).map((part) => part.toolCallId));
+
+    w.engine.release();
+    await vi.waitFor(() => expect(JSON.stringify(there.chat.messages.at(-1))).toContain("续跑完成"), { timeout: 15_000 });
+    await idle(there.chat);
+    const stored = await w.settled("idle");
+    expect(there.errors).toEqual([]);
+    expect(there.chat.error).toBeUndefined();
+    expect(shape(there.chat.messages.at(-1))).toEqual(shape(stored.messages.at(-1)));
+    expect(states(there.chat.messages.at(-1))).toEqual(["output-available"]);
+  });
+
+  it("a question answered, and the turn goes straight on to text: the question and what was read before it are still there", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[提问] 先读再问", "awaiting-input");
+    const ask = tools(here.chat.messages.at(-1)).find((part) => part.state === "input-available");
+    const before = shape(here.chat.messages.at(-1));
+
+    w.engine.hold();
+    await here.chat.addToolOutput({ tool: "askUserQuestions" as never, toolCallId: ask!.toolCallId, output: { action: "answer", answers: ["蓝色"] } as never });
+    await vi.waitFor(async () => expect((await w.record()).status).toBe("running"), { timeout: 15_000 });
+
+    const there = w.client(REMOTE);
+    await there.sync();
+    await there.ready();
+    await vi.waitFor(() => expect(there.chat.status).toBe("streaming"), { timeout: 15_000 });
+    expect(shape(there.chat.messages.at(-1)).length).toBeGreaterThanOrEqual(before.length);
+
+    w.engine.release();
+    await vi.waitFor(() => expect(JSON.stringify(there.chat.messages.at(-1))).toContain("收到回答 蓝色"), { timeout: 15_000 });
+    await idle(there.chat);
+    const stored = await w.settled("idle");
+    expect(there.errors).toEqual([]);
+    expect(shape(there.chat.messages.at(-1))).toEqual(shape(stored.messages.at(-1)));
+    expect(shape(stored.messages.at(-1)).length).toBeGreaterThan(before.length);
   });
 });
 

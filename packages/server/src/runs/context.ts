@@ -7,6 +7,7 @@
  * part of it it uses in its own signature.
  */
 import { createBackgroundCommands, type BackgroundCommands } from "@vgent/tools";
+import type { UIMessage } from "ai";
 import type { ChunkHub } from "../chunk-hub.js";
 import type { EngineContext, EngineRegistry, EngineRunner } from "../engines/registry.js";
 import { ConflictError } from "../errors.js";
@@ -44,6 +45,13 @@ export interface LiveRun {
   queuePaused?: boolean;
   recordSteer?: (item: QueuedMessage) => Promise<void>;
   flush?: () => Promise<void>;
+  /**
+   * The assistant message this turn continues — an approval answered, a
+   * question card's choices given — as the turn's own reader was seeded with
+   * it. A client joining mid-turn is sent it ahead of the chunks
+   * (`resume-prelude.ts`). Absent for a turn that starts its own message.
+   */
+  seed?: UIMessage;
 }
 
 /**

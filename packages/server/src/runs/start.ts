@@ -21,7 +21,7 @@ import { locked, TurnStartCancelledError, untilAborted, type CancelCause, type L
 import { runBlock, RUN_CHECKS } from "./eligibility.js";
 import { deriveThreadTitle, locateInvalid, mergeIncoming, promptCandidate, withAfterFallback, withCheckpoint, withTurnEnd } from "./history.js";
 import { ABANDONED_TURN_TEXT } from "./texts.js";
-import { closePendingToolParts, withToolInputs } from "./tool-parts.js";
+import { closePendingToolParts, dropStreamingToolParts, withToolInputs } from "./tool-parts.js";
 
 export function createTurnStarts(
   ctx: Pick<
@@ -300,6 +300,10 @@ export function createTurnStarts(
       steerCalls: new Set(),
       completedNormally: false,
     };
+    // Set before the run can be joined: `runTurn` gets to its own copy only
+    // after its first await.
+    const continued = messages.at(-1);
+    if (continued?.role === "assistant") run.seed = dropStreamingToolParts(continued).message;
     runs.set(threadId, run);
     owners.set(threadId, run);
     // Detached on purpose: an HTTP client disconnecting must not cancel the turn.

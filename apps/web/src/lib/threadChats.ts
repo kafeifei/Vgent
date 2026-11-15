@@ -1,9 +1,8 @@
 import { Chat } from "@ai-sdk/react";
-import { DefaultChatTransport, type ChatRequestOptions, type FileUIPart, type UIMessage, type UIMessageChunk } from "ai";
+import { DefaultChatTransport, type FileUIPart, type UIMessage } from "ai";
 import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } from "./api";
 import { shouldSendAutomatically } from "./autoSend";
 import { chatRequestBody, stillOpen } from "./chatRequest";
-import { withResumePrelude } from "./resumeChunks";
 import type { ChatRequestBody, ThreadRecord, ThreadStatus, ThreadSummary, TurnAnswers } from "./types";
 import { LIVE_STATUSES } from "./types";
 
@@ -113,26 +112,6 @@ async function startCancellation(response: Response): Promise<ApiError | undefin
  * satisfies: the SDK would post the continuation again, undoing the stop.
  */
 const cancelledStart = (): DOMException => new DOMException("The turn was stopped before it started", "AbortError");
-
-/**
- * `DefaultChatTransport` plus the repair a replayed stream needs before the
- * SDK's blank resume state can apply it — see `withResumePrelude`.
- */
-class ResumableTransport extends DefaultChatTransport<UIMessage> {
-  constructor(
-    options: ConstructorParameters<typeof DefaultChatTransport<UIMessage>>[0],
-    private readonly resumed: () => UIMessage | undefined,
-  ) {
-    super(options);
-  }
-
-  override async reconnectToStream(
-    options: { chatId: string; abortSignal?: AbortSignal } & ChatRequestOptions,
-  ): Promise<ReadableStream<UIMessageChunk> | null> {
-    const stream = await super.reconnectToStream(options);
-    return stream == null ? null : withResumePrelude(stream, this.resumed());
-  }
-}
 
 /**
  * One official `Chat` per thread id, ported from freecode's `TaskChats`.
@@ -283,7 +262,7 @@ export class ThreadChats {
   private build(threadId: string): Chat<UIMessage> {
     const generation = this.generation;
     const headers = authHeaders(this.token);
-    const transport = new ResumableTransport(
+    const transport = new DefaultChatTransport<UIMessage>(
       {
         api: `/api/chat/${threadId}`,
         headers,
@@ -342,12 +321,9 @@ export class ThreadChats {
           return response;
         },
       },
-      // The message a replayed continuation stream addresses: the one this
-      // client loaded from `/threads/:id` before the resume was allowed to run.
-      () => {
-        const last = this.chats.get(threadId)?.messages.at(-1);
-        return last?.role === "assistant" ? last : undefined;
-      },
+      // A stream joined mid-turn is self-contained: for a turn that continues
+      // the last assistant message the server sends that message's chunks
+      // first (`resume-prelude.ts`), so nothing here depends on the copy held.
     );
     return new Chat<UIMessage>({
       id: threadId,

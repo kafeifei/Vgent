@@ -1,79 +1,66 @@
 import { getToolName, isToolUIPart, type UIMessage, type UIMessageChunk } from "ai";
-import type { UIMessagePart } from "./types";
+
+type UIMessagePart = UIMessage["parts"][number];
 
 /**
- * Makes a replayed stream self-contained, so `chat.resumeStream()` can rebuild
- * the assistant message it addresses.
+ * A replayed stream made self-contained, for a client that joins a turn already
+ * under way (`GET /api/chat/:id/stream`).
  *
- * `Chat.makeRequest` builds the streaming state for `trigger: 'resume-stream'`
- * with `lastMessage: undefined` (ai@7.0.105, `dist/index.js:21959`), i.e. from a
- * blank message — the replay is expected to carry every chunk of the message it
- * is rebuilding. That holds for a turn the server started fresh, but not for a
- * turn that *continues* the previous assistant message (an approval answer, a
- * client tool result): `toUIMessageStream({ originalMessages })` reuses that
- * message's id and streams only the new chunks, which address parts the blank
- * state does not have. The first such chunk throws:
+ * The SDK rebuilds the assistant message of a resumed stream from a blank one
+ * (`Chat.makeRequest`, `trigger: "resume-stream"`): the replay is expected to
+ * carry every chunk of the message. That holds for a turn the server started
+ * fresh. A turn that *continues* the previous assistant message — an approval
+ * answered, a question card's choices given — streams only what is new, under
+ * that message's id, and its chunks address parts the blank state does not
+ * have. The first such chunk throws
  *
  *     No tool invocation found for approval ID "toolu_…"
  *
- * — and takes the whole turn down with it. The client already holds those parts
- * (loaded from `GET /api/threads/:id`), so the repair is local: replay them as
- * the chunks that would have built them, right after the stream's `start`.
+ * and a continuation that happens to open with text instead simply replaces
+ * the message with its tail: everything before the answer is gone from the log.
+ *
+ * The run knows what it continued from — the very message its own reader was
+ * seeded with — so the replay says it: right after `start`, the chunks that
+ * build that message. What a joining client reconstructs is then what the
+ * server persists, whatever copy of the record it happened to hold and
+ * whenever in the turn it joined.
+ *
+ * Not for the request that started the turn: that client continues from the
+ * message it has on screen, and these chunks would say it all twice.
  */
-export function withResumePrelude(
-  stream: ReadableStream<UIMessageChunk>,
-  resumed: UIMessage | undefined,
-): ReadableStream<UIMessageChunk> {
+export function withPrelude(stream: ReadableStream<UIMessageChunk>, seed: UIMessage | undefined): ReadableStream<UIMessageChunk> {
+  if (seed == null) return stream;
   const reader = stream.getReader();
-  let pending: UIMessageChunk[] = [];
-  /** Until the first chunk after `start` says which kind of replay this is. */
-  let deciding = false;
+  let pending: UIMessageChunk[] | undefined;
   let started = false;
-
   return new ReadableStream<UIMessageChunk>({
     async pull(controller) {
-      for (;;) {
-        if (pending.length > 0) {
-          controller.enqueue(pending.shift() as UIMessageChunk);
-          return;
-        }
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          return;
-        }
-
-        if (!started) {
-          started = true;
-          // A replay that does not open the message we hold is none of our
-          // business: it builds its own message from scratch.
-          deciding = resumed != null && value.type === "start" && value.messageId === resumed.id;
-          controller.enqueue(value);
-          return;
-        }
-
-        if (deciding) {
-          deciding = false;
-          // A chunk that addresses a part no earlier chunk of this stream could
-          // have created is the tell-tale of a continuation turn.
-          if (resumed != null && continuesExistingPart(value)) pending = messageChunks(resumed);
-        }
-        pending.push(value);
+      if (pending != null && pending.length > 0) {
+        controller.enqueue(pending.shift() as UIMessageChunk);
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      if (started) {
+        controller.enqueue(value);
+        return;
+      }
+      started = true;
+      // `start` names the message; the prelude builds it. A stream that opens
+      // with anything else still gets the prelude first.
+      if (value.type === "start") {
+        controller.enqueue(value);
+        pending = messageChunks(seed);
+      } else {
+        pending = [...messageChunks(seed), value];
+        controller.enqueue(pending.shift() as UIMessageChunk);
       }
     },
     cancel: (reason) => reader.cancel(reason),
   });
-}
-
-/** Chunks that update a tool part instead of creating one. */
-function continuesExistingPart(chunk: UIMessageChunk): boolean {
-  return (
-    chunk.type === "tool-approval-request" ||
-    chunk.type === "tool-approval-response" ||
-    chunk.type === "tool-output-available" ||
-    chunk.type === "tool-output-error" ||
-    chunk.type === "tool-output-denied"
-  );
 }
 
 /**
@@ -134,6 +121,11 @@ function partChunks(part: UIMessagePart, id: string): UIMessageChunk[] {
         },
       ];
     default:
+      // The app's own markers in the log — a 插话 that went into the turn, say.
+      if (part.type.startsWith("data-")) {
+        const data = part as { type: `data-${string}`; id?: string; data: unknown };
+        return [{ type: data.type, ...(data.id != null ? { id: data.id } : {}), data: data.data }];
+      }
       return [];
   }
 }

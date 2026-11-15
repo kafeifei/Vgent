@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { guardProcess } from "@vgent/lifeline";
 
 type JsonObject = Record<string, unknown>;
 
@@ -55,9 +56,10 @@ export class CodexAppServer {
   #closed = false;
   #exit: Promise<void>;
 
-  constructor(options: { cwd: string; env: NodeJS.ProcessEnv; modelCatalogPath?: string; nativeCommand?: string }) {
+  constructor(options: { cwd: string; env: NodeJS.ProcessEnv; modelCatalogPath?: string; nativeCommand?: string; /** The task it runs for. */ owner?: string }) {
     // Model metadata is loaded when the process starts, before thread/start.
     const catalogArgs = options.modelCatalogPath == null ? [] : ["-c", `model_catalog_json=${JSON.stringify(options.modelCatalogPath)}`];
+    const before = Date.now();
     this.#child = spawn(options.nativeCommand ?? process.execPath, [...(options.nativeCommand == null ? [codexCli()] : []), "--enable", "fast_mode", ...catalogArgs, "app-server", "--stdio"], {
       cwd: options.cwd,
       env: options.env,
@@ -66,6 +68,13 @@ export class CodexAppServer {
       // group so stopping a Vgent turn also stops its Codex runtime.
       detached: process.platform !== "win32",
     });
+    // That group is tied to this process: it is killed when the server goes
+    // away, however it went. From outside the group — its standard input is the
+    // protocol, and stopping it (`close`) has to see the group exactly as it is.
+    if (this.#child.pid != null && process.platform !== "win32") {
+      const tie = guardProcess(this.#child.pid, { mode: "group", kind: "codex", spawned: [before, Date.now()], ...(options.owner != null ? { owner: options.owner } : {}) });
+      this.#child.once("exit", () => tie.done());
+    }
     this.#exit = new Promise((resolve) => {
       this.#child.once("close", (code, signal) => {
         this.#closed = true;

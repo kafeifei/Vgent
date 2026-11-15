@@ -7,7 +7,9 @@
  *
  * Spawns `/bin/sh -c <command>` in its own process group so an abort can kill
  * the whole subtree, and does not inherit the host environment beyond
- * `PATH`/`HOME`/`LANG`.
+ * `PATH`/`HOME`/`LANG`. The group is tied to this process (`spawnTied`): the
+ * command, and anything it left running in its group after it returned, is
+ * killed when this process goes away.
  */
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -15,8 +17,8 @@ import { Transform } from "node:stream";
 import { finished } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { spawnTied } from "@vgent/lifeline";
 import { truncateKeepingEnds } from "./output.js";
-import { spawn } from "node:child_process";
 
 export interface LocalRunOptions {
   command: string;
@@ -114,11 +116,10 @@ async function runLocal(
     ? { stdout: join(storage.outputDir, `${id}.stdout.log`), stderr: join(storage.outputDir, `${id}.stderr.log`) }
     : undefined;
   return new Promise<LocalRunResult>((resolvePromise, reject) => {
-    const child = spawn("/bin/sh", ["-c", command], {
+    const { child } = spawnTied("/bin/sh", ["-c", command], {
       cwd: workingDirectory ?? defaultCwd,
       env: { ...commandBaseEnv(), ...env },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      kind: "bash",
     });
 
     options.onStart?.(outputFiles ? { outputFiles } : {});

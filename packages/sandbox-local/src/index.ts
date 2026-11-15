@@ -7,9 +7,11 @@ export {
   loopbackPreloadUrl,
   localProcessEnvironment,
   type LocalSandboxOptions,
+  type LocalSandboxSession,
 } from "./session.js";
 export {
   BOOTSTRAP_MARKER,
   createLocalSandboxProvider,
+  type LocalSandboxProvider,
   type LocalSandboxProviderOptions,
 } from "./provider.js";

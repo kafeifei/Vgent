@@ -159,6 +159,7 @@ export async function createNativeCodexRunner(
     ...(nativeCommand != null ? { nativeCommand } : {}),
     cwd: ctx.project.repoPath,
     env: { ...process.env, CODEX_HOME: home, CODEX_API_KEY: key },
+    owner: ctx.thread.id,
     ...(catalog != null ? { modelCatalogPath: catalog.path } : {}),
   });
   let closing: Promise<void> | undefined;

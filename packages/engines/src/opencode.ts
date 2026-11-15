@@ -86,8 +86,8 @@ export interface OpenCodeEngine {
   session: HarnessAgentSession;
   /** Persist resume state, then stop the runtime and the sandbox. */
   stop(): Promise<HarnessAgentResumeSessionState>;
-  /** Freeze the unfinished turn and hand back the payload that reattaches to it. */
-  suspend(): Promise<HarnessAgentContinueTurnState>;
+  /** Freeze the unfinished turn and hand back the payload that reattaches to it; its runtime is released from this process and kept under `keepAs`. */
+  suspend(keepAs?: string): Promise<HarnessAgentContinueTurnState>;
   dispose(): Promise<void>;
 }
 
@@ -217,7 +217,11 @@ export async function createOpenCodeEngine(options: OpenCodeEngineOptions): Prom
     harnessAgent: agent,
     session,
     stop: () => session.stop(),
-    suspend: () => session.suspendTurn(),
+    suspend: async (keepAs) => {
+      const state = await session.suspendTurn();
+      await provider.release(keepAs ?? "suspended");
+      return state;
+    },
     dispose: () => session.destroy(),
   };
 }

@@ -6,8 +6,10 @@
  * `toolSearch`. A server that fails to connect is a warning, never an
  * exception: one broken entry in the user's settings must not kill the turn.
  */
+import type { ChildProcess } from "node:child_process";
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
 import { Experimental_StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
+import { guardProcess } from "@vgent/lifeline";
 import type { ToolSet } from "ai";
 
 /** A local server Vgent spawns itself. */
@@ -111,6 +113,27 @@ export function parseMcpServers(value: unknown): McpServerConfig[] {
 const CONNECT_TIMEOUT_MS = 30_000;
 
 /**
+ * Ties a local server to this process. The SDK's transport spawns the server
+ * itself — not in a group of its own, with nothing to hand it but a command
+ * line — and keeps the child in a field it does not publish. A server that
+ * follows the protocol exits when its standard input closes, which it does
+ * when this process is gone; one that does not is killed by the guard put next
+ * to it here, with whatever it started. Should the SDK stop keeping the child
+ * where this looks, the server is left to the protocol alone — `mcp.test.ts`
+ * fails then.
+ */
+function tieToHost(transport: Experimental_StdioMCPTransport): void {
+  const start = transport.start.bind(transport);
+  transport.start = async () => {
+    await start();
+    const child = (transport as unknown as { process?: ChildProcess }).process;
+    if (child?.pid == null) return;
+    const tie = guardProcess(child.pid, { mode: "tree", kind: "mcp" });
+    child.once("exit", () => tie.done());
+  };
+}
+
+/**
  * Starts one server. `abandon` is what to do with a server that never answered:
  * for a local process it kills the child, which is otherwise left running on
  * every turn for as long as the entry stays in the settings.
@@ -122,6 +145,7 @@ function startOne(config: McpServerConfig): { client: Promise<MCPClient>; abando
       ...(config.args == null ? {} : { args: config.args }),
       ...(config.env == null ? {} : { env: config.env }),
     });
+    tieToHost(transport);
     return { client: createMCPClient({ transport }), abandon: () => transport.close().catch(() => {}) };
   }
   return { client: createMCPClient({ transport: { type: config.transport ?? "http", url: config.url } }), abandon: async () => {} };

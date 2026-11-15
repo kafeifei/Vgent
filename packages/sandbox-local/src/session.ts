@@ -1,4 +1,3 @@
-import { spawn as spawnChild } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { constants } from "node:os";
@@ -6,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { HarnessV1NetworkSandboxSession } from "@ai-sdk/harness";
+import { adoptKeptProcesses, endGuarded, spawnTied, type Tie } from "@vgent/lifeline";
 import type {
   Experimental_SandboxProcess as SandboxProcess,
   Experimental_SandboxSession as SandboxSession,
@@ -31,11 +31,32 @@ export interface LocalSandboxOptions {
   maxOutputBytes?: number;
   /** Grace period before SIGKILL; stop/kill still await process exit after escalation. */
   terminateGraceMs?: number;
+  /**
+   * Take over the processes an earlier host process left running for this
+   * session id (`release`): they become this session's, tied to this process
+   * and ended by `stop()`. Only a session that attaches to such a runtime
+   * asks for it.
+   */
+  adopt?: boolean;
+}
+
+/**
+ * The SDK's network sandbox session, plus the one thing only a host-local
+ * sandbox has to answer: what happens to its processes when this process goes
+ * away. Each is tied to it and dies with it — unless `release` was called.
+ */
+export interface LocalSandboxSession extends HarnessV1NetworkSandboxSession {
+  /**
+   * Lets what this session started outlive this process, for a turn that is
+   * frozen rather than ended. The processes are recorded as kept under `name`,
+   * for the next process to adopt or to end.
+   */
+  release(name: string): Promise<void>;
 }
 
 type ProcessOptions = Parameters<SandboxSession["spawn"]>[0];
 type ExitResult = { exitCode: number };
-type OwnedProcess = { terminate(): Promise<void> };
+type OwnedProcess = { terminate(): Promise<void>; release(name: string): Promise<void> };
 
 function checkAbort(signal?: AbortSignal): void {
   signal?.throwIfAborted();
@@ -103,11 +124,15 @@ export function localProcessEnvironment(
  * A local implementation of the SDK's sandbox interface, without OS isolation.
  * Absolute paths and symlinks retain normal host semantics. Tool permission
  * enforcement belongs to the harness/tool layer. This object never removes
- * workspaces or kills any process it did not spawn.
+ * workspaces or kills any process it did not spawn — or, with `adopt`, that an
+ * earlier process of the same session spawned and recorded for it.
+ *
+ * Every process it starts is tied to this process (`spawnTied`): its group is
+ * killed when this process goes away, however it went.
  */
 export async function createLocalSandboxSession(
   options: LocalSandboxOptions,
-): Promise<HarnessV1NetworkSandboxSession> {
+): Promise<LocalSandboxSession> {
   if (!options.id.trim()) throw new Error("Local sandbox session id must not be empty.");
   const cwd = await realpath(options.cwd);
   if (!(await stat(cwd)).isDirectory()) throw new Error("Local sandbox working directory must be a directory.");
@@ -142,11 +167,11 @@ export async function createLocalSandboxSession(
     const env = { ...baseEnv, ...input.env };
     // Per-call env must not be able to drop the loopback preload.
     if (loopbackOnly) env.NODE_OPTIONS = withLoopbackPreload(env.NODE_OPTIONS);
-    const child = spawnChild("/bin/sh", ["-c", input.command], {
+    const { child, tie } = spawnTied("/bin/sh", ["-c", input.command], {
       cwd: processCwd,
       env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      kind: "sandbox",
+      owner: options.id,
     });
     let spawnError: Error | undefined;
     let aborted = false;
@@ -198,6 +223,7 @@ export async function createLocalSandboxSession(
           owned.delete(record);
         })());
       },
+      release: name => tie.release(name),
     };
     owned.add(record);
     const onAbort = () => {
@@ -347,6 +373,45 @@ export async function createLocalSandboxSession(
       }
     },
   };
+  // A runtime an earlier process froze and left running for this session: it is
+  // this session's now. It is not a child of this process, so it is never
+  // signalled by number from here — its guard does that, after checking the
+  // pid is still the process it was shown.
+  const adopt = (tie: Tie): void => {
+    let terminating: Promise<void> | undefined;
+    const alive = () => {
+      try {
+        process.kill(-tie.pid!, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    const monitor = setInterval(() => {
+      if (terminating != null || alive()) return;
+      clearInterval(monitor);
+      tie.done();
+      owned.delete(record);
+    }, 250);
+    monitor.unref();
+    const record: OwnedProcess = {
+      terminate() {
+        return (terminating ??= (async () => {
+          clearInterval(monitor);
+          const gone = await endGuarded(tie);
+          owned.delete(record);
+          if (!gone) throw new Error(`Local process ${tie.pid ?? "unknown"} did not exit within the stop deadline.`);
+        })());
+      },
+      release: async name => {
+        clearInterval(monitor);
+        await tie.release(name);
+      },
+    };
+    owned.add(record);
+  };
+  if (options.adopt === true) for (const tie of await adoptKeptProcesses(options.id, "sandbox")) adopt(tie);
+
   const stop = () =>
     (stopping ??= (async () => {
       stopped = true;
@@ -391,5 +456,8 @@ export async function createLocalSandboxSession(
     stop,
     destroy: stop,
     restricted: () => Object.freeze({ ...basic }),
+    release: async name => {
+      await Promise.all([...owned].map(process => process.release(name)));
+    },
   };
 }

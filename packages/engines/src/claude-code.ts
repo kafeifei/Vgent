@@ -171,8 +171,12 @@ export interface ClaudeCodeEngine {
    * The runtime, the bridge and the sandbox keep running — only this handle
    * dies, so the next process can pick the turn up with `continueFrom`.
    * Throws when the session has no unfinished turn.
+   *
+   * Everything else this engine started dies with the process that started
+   * it; the frozen runtime is the exception, released here and recorded as
+   * kept under `keepAs` for whoever decides about it next.
    */
-  suspend(): Promise<HarnessAgentContinueTurnState>;
+  suspend(keepAs?: string): Promise<HarnessAgentContinueTurnState>;
   dispose(): Promise<void>;
 }
 
@@ -378,7 +382,11 @@ export async function createClaudeCodeEngine(options: ClaudeCodeEngineOptions): 
     harnessAgent: agent,
     session,
     stop: () => session.stop(),
-    suspend: () => session.suspendTurn(),
+    suspend: async (keepAs) => {
+      const state = await session.suspendTurn();
+      await provider.release(keepAs ?? "suspended");
+      return state;
+    },
     dispose: () => session.destroy(),
   };
 }

@@ -1,4 +1,5 @@
 import { execFile, type ChildProcess } from "node:child_process";
+import { guardProcess, type Tie } from "@vgent/lifeline";
 
 /**
  * One vendor CLI signing in: `claude auth login`, `codex login`. The CLI owns
@@ -29,6 +30,7 @@ export function runCliLogin(options: {
   let output = "";
   let url: string | undefined;
   let child: ChildProcess | undefined;
+  let tie: Tie | undefined;
   const done = new Promise<void>((resolve, reject) => {
     child = (options.spawn ?? execFile)(options.command, [...options.args], {
       env: options.env,
@@ -36,9 +38,12 @@ export function runCliLogin(options: {
       maxBuffer: 256 * 1024,
     }, (error) => {
       child = undefined;
+      tie?.done();
       if (error == null) resolve();
       else reject(error);
     });
+    // Its timeout is this process's to enforce: without the server the CLI would wait for a browser for good.
+    if (child.pid != null) tie = guardProcess(child.pid, { mode: "tree", kind: "cli-login" });
     const read = (chunk: Buffer | string) => {
       output = (output + chunk.toString()).slice(-32_768);
       const found = url ?? options.match(output);

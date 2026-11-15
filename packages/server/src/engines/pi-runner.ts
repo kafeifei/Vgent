@@ -25,7 +25,6 @@ import {
   type ToolDiagnostic,
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
 import { decideApproval } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
@@ -34,6 +33,7 @@ import type { LanguageModelUsage, ModelMessage, TextStreamPart, ToolSet } from "
 import { TurnResumeFailedError } from "../errors.js";
 import { RESTART_RESUME_TEXT } from "../restart.js";
 import { addUsage, finishStep } from "./codex-native.js";
+import { createTiedPiEnv } from "./pi-env.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 
 type Part = TextStreamPart<ToolSet>;
@@ -574,7 +574,8 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
           // An input queued behind a run that failed is given back rather than left waiting for a next one.
           afterFailedRun: "withdraw",
         },
-        env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? cwd }),
+        // Every command the session runs dies with this server (`pi-env.ts`).
+        env: (target) => createTiedPiEnv({ cwd: target.cwd ?? cwd, owner: ctx.thread.id }),
         onReport: (report) => ctx.log.warn(`Pi Durable 报告 ${report.kind} (thread ${ctx.thread.id})`, report.error),
       },
       context,

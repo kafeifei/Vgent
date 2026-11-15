@@ -17,10 +17,11 @@
  * while it installs — so its progress lives on the thread record
  * (`workspace.setup`) and `runs.start()` waits for it there.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { appendFile, cp, lstat, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { spawnTied } from "@vgent/lifeline";
 import type { ThreadStore } from "./store/threads.js";
 import type { Logger, WorkspaceSetup } from "./types.js";
 import { silentLogger } from "./types.js";
@@ -165,15 +166,17 @@ function createAppender(path: string) {
 interface StepOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** The task whose worktree this is. */
+  owner?: string;
   signal: AbortSignal;
   append: (text: string) => Promise<void>;
 }
 
-/** One `sh` invocation, its whole process group killed if the turn is abandoned. */
+/** One `sh` invocation, its whole process group killed if the turn is abandoned — or if this server goes away. */
 function runStep(command: string[], options: StepOptions): Promise<number> {
   return new Promise((done) => {
     // Its own process group, so a `pnpm install` that spawned children dies whole.
-    const child = spawn("sh", command, { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const { child } = spawnTied("sh", command, { cwd: options.cwd, env: options.env, kind: "setup", ...(options.owner != null ? { owner: options.owner } : {}) });
     const kill = () => {
       if (child.pid == null) return;
       try {
@@ -249,7 +252,7 @@ export async function runSetup(options: RunSetupOptions): Promise<SetupResult> {
     spec.kind === "script" ? [{ argv: [spec.scriptPath] }] : spec.commands.map((command) => ({ echo: command, argv: ["-c", command] }));
   for (const { echo, argv } of steps) {
     if (echo != null) await append(`$ ${echo}\n`);
-    const code = await runStep(argv, { cwd: options.workspacePath, env, signal, append });
+    const code = await runStep(argv, { cwd: options.workspacePath, env, signal, append, owner: options.threadId });
     if (code !== 0) {
       return { exitCode: code, error: signal.aborted ? "setup 脚本超时，已终止" : `setup 脚本失败，退出码 ${code}` };
     }

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { guardProcess } from "@vgent/lifeline";
 import { createHash } from "node:crypto";
 import { renameSync } from "node:fs";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -262,15 +263,25 @@ const defaultFetchJson: FetchJson = async (url) => {
   return response.json();
 };
 
-const defaultRun = async (command: string, args: readonly string[], cwd: string): Promise<string> => {
-  const { stdout, stderr } = await execFileAsync(command, [...args], {
+/** How an install or version check is run when a caller supplies nothing else. Exported for the test that kills its host. */
+export const defaultRun = async (command: string, args: readonly string[], cwd: string): Promise<string> => {
+  const running = execFileAsync(command, [...args], {
     cwd,
     // A CLI download on a slow line takes a while; ten minutes is a hang, not a line.
     timeout: 10 * 60_000,
     maxBuffer: 16 * 1024 * 1024,
     env: { ...process.env, CI: "1" },
   });
-  return `${stdout}${stderr}`;
+  // An install that outlived the server would still be writing the tree the
+  // next server's `recover` puts back in order: it dies with this process.
+  const pid = running.child.pid;
+  const tie = pid == null ? undefined : guardProcess(pid, { mode: "tree", kind: "runtime-install" });
+  try {
+    const { stdout, stderr } = await running;
+    return `${stdout}${stderr}`;
+  } finally {
+    tie?.done();
+  }
 };
 
 export function createHarnessRuntime(options: HarnessRuntimeOptions): HarnessRuntime {

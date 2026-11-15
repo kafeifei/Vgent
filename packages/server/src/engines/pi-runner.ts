@@ -25,7 +25,8 @@ import {
   type ToolDiagnostic,
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
-import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
+import { createBashTool, createCodingTools, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { decideApproval } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import { commandBaseEnv, isInsideGitMetadata, resolveToolPath } from "@vgent/tools";
@@ -179,6 +180,14 @@ function piToolOutput(name: string, input: Obj, message: ToolResultMessage, diag
   }
   return { output: text, ...(message.details != null ? { details: message.details } : {}), ...noted };
 }
+
+/**
+ * What prepares an image `read` hands the model: turned upright, scaled into the model's limits, and converted when
+ * its format is not one providers take inline (BMP). One for the process — Photon's WebAssembly loads in a worker
+ * thread on the first image and the worker leaves again when idle, so a server that reads no image loads nothing.
+ */
+let images: Promise<ImageProcessor> | undefined;
+const imageProcessor = (): Promise<ImageProcessor> => (images ??= createNodePhotonImages());
 
 /** `allow-edits` lets an edit through by itself only when it lands inside the working directory, outside `.git`. */
 async function isWorkspaceEdit(root: string, input: Obj): Promise<boolean> {
@@ -534,7 +543,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
 
   // --- the session ------------------------------------------------------------------
   const registry = createRegistry();
-  registry.install(CodingTools);
+  registry.install(createCodingTools({ images: await imageProcessor() }));
   registry.install(
     defineExtension({
       name: "vgent",

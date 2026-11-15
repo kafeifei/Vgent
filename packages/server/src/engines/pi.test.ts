@@ -235,6 +235,48 @@ describe("Pi Durable 引擎", () => {
     expect(String(error?.error)).not.toBe("");
   });
 
+  it("hands the model an image `read` opened, converted to a format providers take", async () => {
+    // A 2×2 24-bit BMP: a format no provider takes inline, so only an image processor gets it to the model.
+    const row = 8;
+    const bmp = Buffer.alloc(54 + row * 2, 200);
+    bmp.fill(0, 0, 54);
+    bmp.write("BM", 0);
+    bmp.writeUInt32LE(bmp.length, 2);
+    bmp.writeUInt32LE(54, 10);
+    bmp.writeUInt32LE(40, 14);
+    bmp.writeInt32LE(2, 18);
+    bmp.writeInt32LE(2, 22);
+    bmp.writeUInt16LE(1, 26);
+    bmp.writeUInt16LE(24, 28);
+    bmp.writeUInt32LE(row * 2, 34);
+    await writeFile(join(repo, "pixel.bmp"), bmp);
+    await writeFile(join(repo, "broken.gif"), Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(40, 7)]));
+    let seen: Message[] = [];
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("read", { path: "pixel.bmp" }, { id: "call-1" }), fauxToolCall("read", { path: "broken.gif" }, { id: "call-2" })], { stopReason: "toolUse" }),
+      (transcript) => {
+        seen = [...transcript.messages];
+        return fauxAssistantMessage("A grey square.");
+      },
+    ]);
+    const runner = await open(context("u1"));
+
+    const { parts, done } = await turn(runner, say("what is in pixel.bmp?"));
+    await done;
+
+    const results = seen.filter((message) => message.role === "toolResult");
+    const image = results.find((message) => message.toolCallId === "call-1")?.content.find((part) => part.type === "image");
+    expect(image).toMatchObject({ type: "image", mimeType: "image/png" });
+    expect(Buffer.from((image as { data: string }).data, "base64").subarray(1, 4).toString()).toBe("PNG");
+    // The card says an image was read and what was done to it; the pixels are the model's.
+    const shown = only(parts, "tool-result").find((part) => part.toolCallId === "call-1");
+    expect(shown).toMatchObject({ toolName: "read", input: { file_path: "pixel.bmp" }, output: { content: "[图片 image/png]" } });
+    expect((shown?.output as { notes?: string[] }).notes?.join(" ")).toContain("Converted from image/bmp to image/png");
+    // A file that only claims to be an image is an error the model reads, not a turn that fails.
+    expect(String(only(parts, "tool-error").find((part) => part.toolCallId === "call-2")?.error)).toContain("cannot be prepared");
+    expect(textOf(parts)).toBe("A grey square.");
+  });
+
   it("spells Pi's tool arguments the way the in-house tools do", () => {
     expect(piToolInput("read", { path: "a.ts", offset: 3 })).toEqual({ file_path: "a.ts", offset: 3 });
     expect(piToolInput("write", { path: "a.ts", content: "x" })).toEqual({ file_path: "a.ts", content: "x" });

@@ -109,7 +109,34 @@ export function createTurnRunner(
   const stoppedToolText = (run: LiveRun): string =>
     run.interruptReason === RESTART_INTERRUPT_TEXT ? RESTART_PENDING_TOOL_TEXT : STOP_INTERRUPT_TEXT;
 
+  /**
+   * A turn, start to finish. `turn` has its own cleanup — every ending it knows
+   * of closes the stream, writes the task's status and gives the slot back —
+   * but it starts with a few steps before that boundary (the project lookup),
+   * and its cleanup can itself fail. Whatever gets out of it is caught here, so
+   * no failure leaves the task 「运行中」 with a run nobody can stop.
+   */
   const runTurn = async (thread: ThreadRecord, incoming: UIMessage[], run: LiveRun, note?: string): Promise<void> => {
+    try {
+      await turn(thread, incoming, run, note);
+    } catch (error) {
+      const message = error instanceof VgentServerError ? error.message : getHarnessErrorMessage(error);
+      log.error(`线程 ${thread.id} 的回合没能正常收尾: ${message}`, error);
+      run.hub.publish({ type: "error", errorText: message });
+      run.hub.close();
+      if (owners.get(thread.id) === run && !run.retired) {
+        await locked(writing, thread.id, async () => {
+          // Only a status nothing else has settled: the turn's own ending, when it got that far, stands.
+          if ((await threads.get(thread.id))?.status !== "running") return;
+          await threads.update(thread.id, { status: run.stopped ? "interrupted" : "error", ...(run.stopped ? {} : { error: message, unread: true }) });
+        }).catch((failure: unknown) => log.error(`记录线程 ${thread.id} 的错误状态失败`, failure));
+      }
+      delete run.runner;
+      if (runs.get(thread.id) === run) runs.delete(thread.id);
+    }
+  };
+
+  const turn = async (thread: ThreadRecord, incoming: UIMessage[], run: LiveRun, note?: string): Promise<void> => {
     const stored = await projectOfThread(projects, dataDir, thread);
     if (stored == null) throw new NotFoundError(`项目不存在: ${thread.projectId}`, "project_not_found");
     // A worktree task sees its own directory as the repo. Nothing below the
@@ -189,7 +216,7 @@ export function createTurnRunner(
     };
     run.flush = async () => {
       Object.assign(runRecord, { endedAt: new Date().toISOString(), stopReason: run.interruptReason === RESTART_INTERRUPT_TEXT ? "unknown" : "cancelled" });
-      await updateRun({ messages: withTurnEnd(withAssistant(assistant), { status: "interrupted", reason: run.interruptReason ?? STOP_INTERRUPT_TEXT }) });
+      await updateRun({ messages: withTurnEnd(closePendingToolParts(withAssistant(assistant), stoppedToolText(run)), { status: "interrupted", reason: run.interruptReason ?? STOP_INTERRUPT_TEXT }) });
     };
 
     // A turn that continues the last assistant message (an approval answer, a
@@ -381,6 +408,9 @@ export function createTurnRunner(
         // ask runs 全自动 whatever the setting says.
         const permission = effectivePermission(factory.descriptor.capabilities, await settings.get());
         await options.whenEngineReady?.(thread.engine);
+        // 停止 can have come while the engine's runtime was still being
+        // installed or started; nothing is built for a turn that is over.
+        if (run.stopped) throw new Error(run.interruptReason ?? STOP_INTERRUPT_TEXT);
         runner = await factory.create({
           thread,
           project,
@@ -401,6 +431,19 @@ export function createTurnRunner(
           background: background.scope(thread.id),
           log,
         });
+      }
+
+      // … or while it was being built. The cleanup below puts the engine away;
+      // but a stop that gave up waiting has retired this run, and that cleanup
+      // leaves a retired run's engine to the stop — which never saw this one.
+      // It is torn down here.
+      if (run.stopped) {
+        if (run.retired) {
+          const late = runner;
+          runner = undefined;
+          await late.destroy().catch((error: unknown) => log.warn(`销毁线程 ${thread.id} 停止后才建好的引擎失败`, error));
+        }
+        throw new Error(run.interruptReason ?? STOP_INTERRUPT_TEXT);
       }
 
       // A runner with its own in-process tools has to convert the history with
@@ -585,18 +628,25 @@ export function createTurnRunner(
             return true;
           })) === true;
       }
+      // From here the turn's own ending is on disk; see `LiveRun.recorded`.
+      if (ended) run.recorded = true;
       if (!ended) {
         // 停止: recorded even when the turn had produced nothing yet, or the
         // question would sit in the log as if it had never been answered.
         // One that lands after the turn was already about to park on the human
         // leaves nobody to answer: the open calls are closed, as stopping a
         // parked turn does, and the engine is torn down rather than parked.
-        const wasParking = park;
+        //
+        // Every call still open is closed, not only this stream's own (which
+        // `hub.interrupt` saw): a turn that continues an answered approval
+        // carries that call in from the message it continues, and stopped
+        // before its result it would stay 「已批准」 for good — a call with no
+        // result, which the model's provider refuses in every later request.
         park = false;
         Object.assign(runRecord, { endedAt: new Date().toISOString(), stopReason: run.interruptReason === RESTART_INTERRUPT_TEXT ? "unknown" : "cancelled" });
         await updateRun({
           messages: withTurnEnd(
-            wasParking ? closePendingToolParts(withAssistant(settled), stoppedToolText(run)) : withAssistant(settled),
+            closePendingToolParts(withAssistant(settled), stoppedToolText(run)),
             { status: "interrupted", reason: run.interruptReason ?? STOP_INTERRUPT_TEXT },
           ),
         });
@@ -635,7 +685,11 @@ export function createTurnRunner(
           messages: withTurnEnd(
             resumeFailed
               ? closePendingToolParts(withAssistant(assistant), RESUME_FAILED_TEXT)
-              : withAssistant(run.stopped ? assistant : settleStreamingToolParts(assistant, seed?.dropped)),
+              : // Stopped or failed, nothing waits on this turn any more: no call is left open (see the stop above).
+                closePendingToolParts(
+                  withAssistant(run.stopped ? assistant : settleStreamingToolParts(assistant, seed?.dropped)),
+                  run.stopped ? stoppedToolText(run) : rawMessage,
+                ),
             run.stopped
               ? { status: "interrupted", reason: run.interruptReason ?? STOP_INTERRUPT_TEXT }
               : resumeFailed

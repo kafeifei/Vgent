@@ -67,7 +67,8 @@ export async function recoverInterruptedThreads(threads: ThreadStore, registry: 
                 ? record.queue
                     ?.filter((item) => item.claimed === true || item.accepted !== true)
                     .map((item) => ({ ...item, accepted: false, claimed: false, delivering: false, promoting: false }))
-                : record.queue?.filter(item => !item.applied).map(item => ({ ...item, accepted: false, delivering: false, promoting: false })),
+                : // `claimed` too: a 「发送」 whose start was still waiting when the process went would be refused for good.
+                  record.queue?.filter(item => !item.applied).map(item => ({ ...item, accepted: false, claimed: false, delivering: false, promoting: false })),
           })
           .catch((error) => log.warn(`恢复线程 ${summary.id} 的待处理引导失败`, error));
       }

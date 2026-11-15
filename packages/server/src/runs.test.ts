@@ -1043,6 +1043,123 @@ describe("run lifecycle", () => {
     await readSse(await post);
   });
 
+  it("leaves a turn that answered and is only putting its engine away as it ended, when the app quits right then", async () => {
+    const dir = await tempDir();
+    let finished = () => {};
+    const finishing = new Promise<void>((resolve) => { finished = resolve; });
+    let inFinish = false;
+    const factory: EngineFactoryOverride = {
+      async create() {
+        return {
+          hasUnfinishedTurn: () => false,
+          async finish() { inFinish = true; await finishing; },
+          async destroy() {},
+          async stream() {
+            return {
+              stream: ReadableStream.from(
+                (async function* (): AsyncGenerator<TextStreamPart<ToolSet>> {
+                  yield { type: "start" };
+                  yield { type: "text-start", id: "t" };
+                  yield { type: "text-delta", id: "t", text: "好了" };
+                  yield { type: "text-end", id: "t" };
+                })(),
+              ),
+            };
+          },
+        } satisfies EngineRunner;
+      },
+    };
+    const app = makeApp(dir, factory, 2_000);
+    const thread = await setupThread(app, dir);
+    await readSse(await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "做完它")] }));
+    await waitForStatus(app, thread.id, "idle");
+    for (let attempt = 0; attempt < 200 && !inFinish; attempt++) await sleep(10);
+    expect(inFinish).toBe(true);
+
+    const quitting = app.shutdown();
+    await sleep(50);
+    finished();
+    await quitting;
+    const record = (await createThreadStore(dir).get(thread.id))!;
+    expect(record.status).toBe("idle");
+    expect((record.messages[0]?.metadata as ThreadMessageMetadata | undefined)?.turnEnd).toBeUndefined();
+  });
+
+  it("tears down an engine that only came up after the stop had given up waiting for it", async () => {
+    const dir = await tempDir();
+    let built = () => {};
+    const building = new Promise<void>((resolve) => { built = resolve; });
+    const seen = { created: 0, streamed: 0, destroyed: 0, finished: 0 };
+    let entered = false;
+    const factory: EngineFactoryOverride = {
+      async create() {
+        // The engine's runtime is still starting.
+        entered = true;
+        await building;
+        seen.created += 1;
+        return {
+          hasUnfinishedTurn: () => false,
+          async finish() { seen.finished += 1; },
+          async destroy() { seen.destroyed += 1; },
+          async stream() {
+            seen.streamed += 1;
+            return { stream: ReadableStream.from((async function* (): AsyncGenerator<TextStreamPart<ToolSet>> { yield { type: "start" }; })()) };
+          },
+        } satisfies EngineRunner;
+      },
+    };
+    const app = makeApp(dir, factory, 100);
+    const thread = await setupThread(app, dir);
+    const post = postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "开工")] });
+    await waitForStatus(app, thread.id, "running");
+    for (let attempt = 0; attempt < 200 && !entered; attempt++) await sleep(10);
+    expect(entered).toBe(true);
+
+    expect((await postJson(app, `/api/chat/${thread.id}/stop`, {})).status).toBe(204);
+    expect((await getThread(app, thread.id)).status).toBe("interrupted");
+    built();
+    await readSse(await post);
+    for (let attempt = 0; attempt < 200 && seen.destroyed + seen.finished === 0; attempt++) await sleep(10);
+    // Built, never run, and not left behind.
+    expect(seen).toEqual({ created: 1, streamed: 0, destroyed: 1, finished: 0 });
+    expect((await getThread(app, thread.id)).status).toBe("interrupted");
+  });
+
+  it("gives the slot back when the clean-up after a stop that timed out fails too", async () => {
+    const dir = await tempDir();
+    let release = () => {};
+    const factory: EngineFactoryOverride = {
+      async create() {
+        return {
+          hasUnfinishedTurn: () => false,
+          async finish() {},
+          async destroy() { throw new Error("the engine would not go"); },
+          async stream() {
+            return {
+              stream: new ReadableStream<TextStreamPart<ToolSet>>({
+                start(controller) {
+                  controller.enqueue({ type: "start" });
+                  release = () => controller.close();
+                },
+              }),
+            };
+          },
+        } satisfies EngineRunner;
+      },
+    };
+    const app = makeApp(dir, factory, 100);
+    const thread = await setupThread(app, dir);
+    const post = postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "跑个久的")] });
+    for (let attempt = 0; attempt < 100 && (await request(app, `/api/chat/${thread.id}/stream`)).status !== 200; attempt++) await sleep(10);
+
+    expect((await postJson(app, `/api/chat/${thread.id}/stop`, {})).status).toBe(204);
+    // Not 「引擎仍在停止」 for good: no run is left holding the task.
+    expect((await request(app, `/api/chat/${thread.id}/stream`)).status).toBe(204);
+    expect((await getThread(app, thread.id)).status).toBe("interrupted");
+    release();
+    await readSse(await post);
+  });
+
   it("releases the slot when a stopped engine ignores its abort signal", async () => {
     const dir = await tempDir();
     let release = () => {};

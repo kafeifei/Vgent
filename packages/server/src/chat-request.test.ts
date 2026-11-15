@@ -341,6 +341,9 @@ function scriptedEngine() {
             yield { type: "start-step" };
             if (last?.role === "tool") {
               unfinished = false;
+              // `hold()` keeps the answered call running until `release()`, or the stop.
+              await Promise.race([gate, aborted]);
+              if (abortSignal.aborted) return;
               if (said.includes('"approved":false')) {
                 // What a real engine reports for a denied call; without it the call would stay answered-but-open.
                 yield { type: "tool-output-denied", toolCallId: pending?.toolCallId, toolName: "bash", providerExecuted: true };
@@ -665,6 +668,36 @@ describe("POST /api/chat — the record moved on", () => {
 
     expect(record.messages.filter((message) => message.role === "user").map((message) => message.id)).toEqual(["u1", "other", "u2"]);
     expect(transcript(engine.seen[2]).filter((line) => line.startsWith("user:"))).toEqual(["user:第一轮", "user:别的窗口发的", "user:第二轮"]);
+  });
+
+  it("停止 while the approved call is still running closes it, and the next message goes out on a history with no call left open", async () => {
+    const { app, engine, thread } = await fixture();
+    await chat(app, thread.id, { message: user("u1", "[审批] 跑一下") });
+    const parked = await settled(app, thread.id, "awaiting-approval");
+
+    engine.hold();
+    const going = postJson(app, `/api/chat/${thread.id}`, approve(parked));
+    await waitForStatus(app, thread.id, "running");
+    expect((await postJson(app, `/api/chat/${thread.id}/stop`, {})).status).toBe(204);
+    await (await going).text();
+    const stopped = await settled(app, thread.id, "interrupted");
+    // Not left 「已批准」 with nothing to come of it.
+    expect(lastTool(stopped)).toMatchObject({ state: "output-error" });
+
+    engine.release();
+    expect(await chat(app, thread.id, { message: user("u2", "接着做") })).toEqual({ status: 200 });
+    await settled(app, thread.id, "idle");
+    const calls = new Set<string>();
+    const results = new Set<string>();
+    for (const message of engine.seen.at(-1)!) {
+      if (!Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (part.type === "tool-call") calls.add(part.toolCallId);
+        if (part.type === "tool-result") results.add(part.toolCallId);
+      }
+    }
+    expect(calls.size).toBe(1);
+    expect([...results]).toEqual([...calls]);
   });
 
   it("answers for a turn that was stopped are stale: the closed call stays closed", async () => {

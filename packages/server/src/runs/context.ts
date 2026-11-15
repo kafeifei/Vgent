@@ -34,6 +34,13 @@ export interface LiveRun {
   deliveringSteers: Set<string>;
   steerCalls: Set<Promise<void>>;
   completedNormally: boolean;
+  /**
+   * The turn has written down how it ended — answered, failed, parked on the
+   * human — and all that is left of the run is putting the engine away. A stop
+   * that lands before this still wins (the ending is not written yet, and is
+   * written as 已中断); one that lands after has nothing left to stop.
+   */
+  recorded?: boolean;
   retired?: boolean;
   /**
    * 停止 aimed at a start that was waiting behind this run's bookkeeping. The

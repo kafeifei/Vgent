@@ -530,6 +530,28 @@ describe("restart recovery", () => {
  * of 自动继续 is refused for as long as it is there. An intent on such a task
  * is one nobody can ever claim.
  */
+describe("restart recovery of a queued message whose 「发送」 was under way", () => {
+  it("lets it be sent again: nothing of the start that died with the process is left on it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vgent-recover-claimed-"));
+    try {
+      const store = createThreadStore(dir);
+      const thread = await store.create({ projectId: "p1", engine: "vgent", messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "先做这个" }] }] });
+      // Stopped, a follow-up lined up, 「发送」 clicked — and the process went while that start was still waiting.
+      await store.update(thread.id, {
+        status: "interrupted",
+        queue: [{ id: "q1", text: "接着做", createdAt: new Date().toISOString(), mode: "queue", claimed: true, promoting: true }],
+      });
+      await recoverInterruptedThreads(createThreadStore(dir), createEngineRegistry({}));
+      const item = (await createThreadStore(dir).get(thread.id))!.queue![0]!;
+      expect(item).toMatchObject({ id: "q1", text: "接着做" });
+      expect(item.claimed).not.toBe(true);
+      expect(item.promoting).not.toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("restart recovery of a task that never got its working directory", () => {
   const CREATION_ERROR = "fatal: 'vgent/task' is already used by worktree at '/elsewhere'";
   const recorder = () => {

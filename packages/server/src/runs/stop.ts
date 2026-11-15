@@ -45,6 +45,19 @@ export function createTurnStops(
       return;
     }
     if (run == null) return;
+    if (run.recorded === true && !run.stopped) {
+      // The turn is over — its stream closed, its ending written — and the run
+      // is putting its engine away. There is nothing left to stop, and marking
+      // it stopped now would rewrite a turn that ended by itself as 已中断: its
+      // queue held at the next launch, its record saying the user stopped it
+      // (quitting the app right as a turn answers did exactly that). It is
+      // waited for instead; one that ended parked on
+      // the human is then the user's stop to end (the shutdown deals with its
+      // parked engines itself).
+      if (!(await settledWithin(run.done, stopTimeoutMs))) log.warn(`线程 ${threadId} 上一轮的收尾在 ${stopTimeoutMs}ms 内没有结束`);
+      if (!recoverRunning && !ctx.shuttingDown) await stopParked(threadId);
+      return;
+    }
     if (recoverRunning) {
       await locked(writing, threadId, async () => {
         // Recheck after queued writes: a closed hub may only be finalizing.
@@ -76,13 +89,25 @@ export function createTurnStops(
     ]);
     if (timedOut) {
       log.warn(`线程 ${threadId} 在 ${stopTimeoutMs}ms 内没有停下，关闭引擎并隔离旧回合`);
-      // The turn is given up on without its `finally` having run.
-      await endBackground(threadId);
-      await run.runner?.destroy();
-      await run.flush?.();
-      await locked(writing, threadId, async () => { run.retired = true; });
-      await options.queue?.settleSteers(threadId, [...new Set([...run.acceptedSteers, ...run.deliveringSteers])], true);
-      if (runs.get(threadId) === run) runs.delete(threadId);
+      // The turn is given up on without its `finally` having run. Whatever of
+      // this fails, the slot is let go: a run left in `runs` is 「引擎仍在停止」
+      // on every later message, until the server restarts.
+      const step = async (what: string, work: () => Promise<unknown> | undefined): Promise<void> => {
+        try {
+          await work();
+        } catch (error) {
+          log.warn(`线程 ${threadId} 停止超时后的收尾失败（${what}）`, error);
+        }
+      };
+      try {
+        await step("后台命令", () => endBackground(threadId));
+        await step("销毁引擎", () => run.runner?.destroy());
+        await step("写下中断", () => run.flush?.());
+      } finally {
+        run.retired = true;
+        await step("引导状态", () => options.queue?.settleSteers(threadId, [...new Set([...run.acceptedSteers, ...run.deliveringSteers])], true));
+        if (runs.get(threadId) === run) runs.delete(threadId);
+      }
     }
   };
 

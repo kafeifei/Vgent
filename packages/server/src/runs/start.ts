@@ -275,27 +275,6 @@ export function createTurnStarts(
       const added = always.filter((name) => !allowed.includes(name));
       if (added.length > 0) await settings.update({ allowlist: [...allowed, ...added] });
     }
-    const updated = await threads.update(threadId, {
-      messages,
-      ...(recovery != null ? { consumeRestartRecovery: recovery.id } : { restartRecovery: undefined }),
-      consumeQueueIds: messages.filter((message) => message.role === "user").map((message) => message.id),
-      status: "running",
-      error: undefined,
-      // A failed 压缩 is behind the task once it moves on.
-      ...(thread.compaction != null ? { compaction: undefined } : {}),
-      // The task is working again, so whatever it was wound up as no longer
-      // describes what is on disk.
-      outcome: undefined,
-      restoredTo: undefined,
-      ...(thread.forkedFrom?.pending === true
-        ? { forkedFrom: { threadId: thread.forkedFrom.threadId, messageId: thread.forkedFrom.messageId } }
-        : {}),
-      ...(title != null ? { title } : {}),
-    });
-    // Only now: a baseline is the tree the task's first turn *started from*, and a
-    // start that was cancelled — or whose `running` write failed — never began one.
-    const current = taken != null ? await recordBaseline(updated, taken.repoPath, taken.checkpoint.commit) : updated;
-
     const run: LiveRun = {
       hub: createChunkHub(),
       abort: new AbortController(),
@@ -306,12 +285,47 @@ export function createTurnStarts(
       steerCalls: new Set(),
       completedNormally: false,
     };
-    // Set before the run can be joined: `runTurn` gets to its own copy only
-    // after its first await.
+    // The run is there to be joined before the record says 运行中: a page that
+    // reads that status asks for the stream at once, and one told 「nothing to
+    // join」 in the gap — the baseline below can take a while — does not ask
+    // again until the record next changes, which for a turn that starts with a
+    // long, silent command is not soon.
+    //
+    // The seed is set here too: `runTurn` gets to its own copy only after its
+    // first await.
     const continued = messages.at(-1);
     if (continued?.role === "assistant") run.seed = dropStreamingToolParts(continued).message;
     runs.set(threadId, run);
     owners.set(threadId, run);
+    let current: ThreadRecord;
+    try {
+      const updated = await threads.update(threadId, {
+        messages,
+        ...(recovery != null ? { consumeRestartRecovery: recovery.id } : { restartRecovery: undefined }),
+        consumeQueueIds: messages.filter((message) => message.role === "user").map((message) => message.id),
+        status: "running",
+        error: undefined,
+        // A failed 压缩 is behind the task once it moves on.
+        ...(thread.compaction != null ? { compaction: undefined } : {}),
+        // The task is working again, so whatever it was wound up as no longer
+        // describes what is on disk.
+        outcome: undefined,
+        restoredTo: undefined,
+        ...(thread.forkedFrom?.pending === true
+          ? { forkedFrom: { threadId: thread.forkedFrom.threadId, messageId: thread.forkedFrom.messageId } }
+          : {}),
+        ...(title != null ? { title } : {}),
+      });
+      // Only now: a baseline is the tree the task's first turn *started from*, and a
+      // start that was cancelled — or whose `running` write failed — never began one.
+      current = taken != null ? await recordBaseline(updated, taken.repoPath, taken.checkpoint.commit) : updated;
+    } catch (error) {
+      // The turn never began: nothing is left for a later start to trip over.
+      run.hub.close();
+      if (runs.get(threadId) === run) runs.delete(threadId);
+      if (owners.get(threadId) === run) owners.delete(threadId);
+      throw error;
+    }
     // Detached on purpose: an HTTP client disconnecting must not cancel the turn.
     run.done = runTurn(current, messages, run, note);
     run.done.catch((error) => log.error(`线程 ${threadId} 的运行崩溃`, error));

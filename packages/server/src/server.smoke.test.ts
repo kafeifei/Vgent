@@ -393,6 +393,9 @@ describe("@vgent/server (smoke)", () => {
       const app = createApp({ dataDir, token: TOKEN, log: consoleLogger });
       try {
         const project = (await (await postJson(app, "/api/projects", { repoPath })).json()) as Project;
+        // 运行模式 defaults to asking before a shell command. A turn parked on
+        // that approval has nothing running to steer, so this one runs freely.
+        await request(app, "/api/settings", { method: "PUT", body: JSON.stringify({ runMode: "allow-all" }) });
         const created = await postJson(app, "/api/threads", { projectId: project.id, engine: "codex" });
         expect(created.status).toBe(200);
         const threadId = ((await created.json()) as ThreadRecord).id;
@@ -407,7 +410,8 @@ describe("@vgent/server (smoke)", () => {
           const record = (await (await request(app, `/api/threads/${threadId}`)).json()) as ThreadRecord;
           lastRecord = record;
           if (record.status === "error") throw new Error(`Codex turn failed: ${record.error}`);
-          commandStarted = record.messages.some((message) => message.parts.some((part) => isToolUIPart(part) && part.state !== "output-available"));
+          if (record.status === "awaiting-approval") throw new Error("Codex asked before running the command: nothing is running to steer");
+          commandStarted = record.messages.some((message) => message.parts.some((part) => isToolUIPart(part) && part.state === "input-available"));
           if (commandStarted) break;
           await sleep(250);
         }

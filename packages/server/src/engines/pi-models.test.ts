@@ -69,6 +69,9 @@ describe("Pi Durable 的模型", () => {
     expect(piThinkingLevel(undefined, undefined)).toEqual({ level: "high", reasons: true });
     expect(piThinkingLevel("none", undefined)).toEqual({ level: "off", reasons: true });
     expect(piThinkingLevel("xhigh", { reasoningLevels: ["high", "xhigh"] })).toEqual({ level: "xhigh", reasons: true });
+    expect(piThinkingLevel("max", { reasoningLevels: ["provider-default", "low", "medium", "high"] })).toEqual({ level: "high", reasons: true });
+    expect(piThinkingLevel("max", { reasoningLevels: ["low"] })).toEqual({ level: "low", reasons: true });
+    expect(piThinkingLevel("max", undefined)).toEqual({ level: "high", reasons: true });
     // 「不指定」, and a model with no effort to set: nothing is sent.
     expect(piThinkingLevel("provider-default", undefined)).toEqual({ level: "off", reasons: false });
     expect(piThinkingLevel("high", { reasoningLevels: [] })).toEqual({ level: "off", reasons: false });
@@ -100,6 +103,23 @@ describe("Pi Durable 的模型", () => {
     expect(request?.body).not.toHaveProperty("store");
     // The window the provider's row states is what Pi compacts against.
     expect(route.models.getModel("acme", "big-1")?.contextWindow).toBe(64_000);
+  });
+
+  it("runs a newly selected local model when the task kept max from its previous model", async () => {
+    const server = await endpoint(() => ({
+      status: 200,
+      type: "text/event-stream",
+      body: `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 1, model: "big-1", choices: [{ index: 0, delta: { role: "assistant", content: "hello" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+    }));
+    servers.push(server);
+    const route = buildPiModelRoute(
+      planPiModel("acme:big-1", [provider("openai-compatible", `${server.url}/v1`)]),
+      { reasoningEffort: "max", contextWindow: undefined, facts: { reasoningLevels: ["provider-default", "low", "medium", "high"] } },
+    );
+
+    expect(route.thinkingLevel).toBe("high");
+    expect((await ask(route)).content).toEqual([expect.objectContaining({ type: "text", text: "hello" })]);
+    expect(server.requests[0]?.body).toMatchObject({ model: "big-1", reasoning_effort: "high" });
   });
 
   it("sends no effort at all on 「不指定」, and a placeholder key to a keyless local server", async () => {

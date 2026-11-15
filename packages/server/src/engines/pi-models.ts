@@ -3,7 +3,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
+import { clampThinkingLevel, createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
@@ -94,8 +94,17 @@ const PI_THINKING_LEVELS: readonly ModelThinkingLevel[] = ["off", "minimal", "lo
  * as not reasoning (see `reasons`).
  */
 export function piThinkingLevel(effort: string | undefined, facts: PiModelFacts | undefined): { level: ModelThinkingLevel; reasons: boolean } {
-  if (effort === PROVIDER_DEFAULT_LEVEL || facts?.reasoningLevels?.length === 0) return { level: "off", reasons: false };
-  const wanted = effort ?? DEFAULT_REASONING_LEVEL;
+  const available = facts?.reasoningLevels;
+  if (effort === PROVIDER_DEFAULT_LEVEL || available?.length === 0) return { level: "off", reasons: false };
+  let wanted = effort ?? DEFAULT_REASONING_LEVEL;
+  // A task can keep an effort from its previous model. Pi rejects an extended
+  // level unless this model declares it, so use the new model's own default.
+  if (available != null && !available.includes(wanted)) {
+    wanted = available.includes(DEFAULT_REASONING_LEVEL) ? DEFAULT_REASONING_LEVEL : available.at(-1)!;
+  } else if (available == null && (wanted === "xhigh" || wanted === "max")) {
+    wanted = DEFAULT_REASONING_LEVEL;
+  }
+  if (wanted === PROVIDER_DEFAULT_LEVEL) return { level: "off", reasons: false };
   const level = wanted === "none" ? "off" : PI_THINKING_LEVELS.find((entry) => entry === wanted) ?? "high";
   return { level, reasons: true };
 }
@@ -273,5 +282,6 @@ export function buildPiModelRoute(
 ): PiModelRoute {
   const { level, reasons } = piThinkingLevel(input.reasoningEffort, input.facts);
   const route = plan.kind === "codex" ? codexRoute(plan, input.facts, input.contextWindow, deps) : providerRoute(plan, input.facts, input.contextWindow, reasons);
-  return { ...route, thinkingLevel: level };
+  const model = route.models.getModel(route.ref.provider, route.ref.modelId)!;
+  return { ...route, thinkingLevel: clampThinkingLevel(model, level) };
 }

@@ -112,7 +112,7 @@ function Scene({ session, right, setRight, left, toggleLeft, onReset, onEmpty }:
   const changes = useChanges({ client, threadId: thread.id, refreshKey: thread.updatedAt, selected: file, onSelect: setFile, toast });
   const actions = useMemo<ThreadViewActions>(() => ({
     whenReady: async () => {}, getChat: () => session.chat, focusChat: () => {}, toast,
-    allowTools: (entries) => setAllowlist((list) => [...list, ...entries]),
+    allowAlways: (_threadId, _approvalId, entries) => { if (entries != null) setAllowlist((list) => [...list, ...entries]); },
     openPreview: (path) => { setPreview({ path, nonce: Date.now() }); setTab("files"); setRight(true); },
     openChanges: (path) => { setFile(path ?? null); setTab("changes"); setRight(true); },
     focusTerminal: (toolCallId) => { setInspect({ toolCallId, nonce: Date.now() }); setTab("term"); setRight(true); },

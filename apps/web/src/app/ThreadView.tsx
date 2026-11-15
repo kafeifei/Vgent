@@ -28,7 +28,7 @@ import type { EngineDescriptor, ModelPick, PermissionMode, ThreadSummary } from 
 import { isCompacting, isLiveThread, type WorkbenchActions } from "./useWorkbench";
 
 export type ThreadViewActions = Pick<WorkbenchActions,
-  "whenReady" | "getChat" | "focusChat" | "toast" | "allowTools" | "openPreview" | "openChanges" | "focusTerminal" | "inspectTool" | "openSummary" | "forkThread" | "setRightTab" | "openRight" | "toggleLeft" | "compactThread" | "newTask" | "queueMessage" | "send" | "stop" | "rememberModelPick" | "setModel" | "setReasoningEffort" | "setContextWindow" | "setServiceTier" | "setMode" | "sendQueued" | "editQueued" | "deleteQueued" | "reorderQueue" | "steerQueued" | "reclaimWorkspace" | "restoreWorkspace" | "archiveThread" | "countUncommitted"
+  "whenReady" | "getChat" | "focusChat" | "toast" | "allowAlways" | "openPreview" | "openChanges" | "focusTerminal" | "inspectTool" | "openSummary" | "forkThread" | "setRightTab" | "openRight" | "toggleLeft" | "compactThread" | "newTask" | "queueMessage" | "send" | "stop" | "rememberModelPick" | "setModel" | "setReasoningEffort" | "setContextWindow" | "setServiceTier" | "setMode" | "sendQueued" | "editQueued" | "deleteQueued" | "reorderQueue" | "steerQueued" | "reclaimWorkspace" | "restoreWorkspace" | "archiveThread" | "countUncommitted"
 >;
 
 /** One empty list for every render: a fresh `[]` each time would look like a change to everything memoised on it. */
@@ -205,9 +205,12 @@ function ThreadChatView({
 
   const turnActions: TurnActions = useMemo(
     () => ({
-      respondToApproval: (id, approved) => void addToolApprovalResponse({ id, approved }),
+      respondToApproval: (id, approved) => {
+        actions.allowAlways(thread.id, id);
+        void addToolApprovalResponse({ id, approved });
+      },
       alwaysAllow: (id, entries) => {
-        actions.allowTools(entries);
+        actions.allowAlways(thread.id, id, entries);
         void addToolApprovalResponse({ id, approved: true });
       },
       answerQuestions: (toolCallId, output) => void addToolOutput({ tool: "askUserQuestions", toolCallId, output }),

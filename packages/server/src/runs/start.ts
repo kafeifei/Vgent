@@ -4,7 +4,7 @@
  * (`PendingStart`). `startTurnUnlocked` is the one path into `runTurn`.
  */
 import { safeValidateUIMessages, type FileUIPart, type UIMessage } from "ai";
-import { answerOpenTurn, answersIn, type ChatRequest } from "../chat-request.js";
+import { alwaysAllowed, answerOpenTurn, answersIn, type ChatRequest } from "../chat-request.js";
 import type { ChunkHub } from "../chunk-hub.js";
 import { createChunkHub } from "../chunk-hub.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../errors.js";
@@ -26,7 +26,7 @@ import { closePendingToolParts, withToolInputs } from "./tool-parts.js";
 export function createTurnStarts(
   ctx: Pick<
     RunContext,
-    "threads" | "projects" | "registry" | "dataDir" | "options" | "log" | "shuttingDown" | "runs" | "owners" | "starting" | "pendingStarts" | "finishing" | "parked" | "lifecycle"
+    "threads" | "projects" | "settings" | "registry" | "dataDir" | "options" | "log" | "shuttingDown" | "runs" | "owners" | "starting" | "pendingStarts" | "finishing" | "parked" | "lifecycle"
   >,
   deps: {
     /** `runs/turn.ts` */
@@ -36,7 +36,7 @@ export function createTurnStarts(
     recordBaseline: (thread: ThreadRecord, repoPath: string, commit: string) => Promise<ThreadRecord>;
   },
 ) {
-  const { threads, projects, registry, dataDir, options, log, runs, owners, starting, pendingStarts, finishing, parked, lifecycle } = ctx;
+  const { threads, projects, settings, registry, dataDir, options, log, runs, owners, starting, pendingStarts, finishing, parked, lifecycle } = ctx;
   const { runTurn, checkpointForTurn, recordBaseline } = deps;
 
   /**
@@ -260,6 +260,15 @@ export function createTurnStarts(
     assertNotCancelled();
     if (ctx.shuttingDown) throw new ConflictError("服务正在退出", "server_stopping");
     pending.committed = true;
+    // 「一直允许」: the list is written here, with the answer it came with — held
+    // against the record and taken, past the last point a 停止 or a refusal
+    // could leave the card open — and before the turn that continues reads it.
+    const always = request.kind === "answers" ? alwaysAllowed(request.answers) : [];
+    if (always.length > 0) {
+      const allowed = (await settings.get()).allowlist;
+      const added = always.filter((name) => !allowed.includes(name));
+      if (added.length > 0) await settings.update({ allowlist: [...allowed, ...added] });
+    }
     const updated = await threads.update(threadId, {
       messages,
       ...(recovery != null ? { consumeRestartRecovery: recovery.id } : { restartRecovery: undefined }),

@@ -474,17 +474,48 @@ describe("POST /api/chat — only what is new", () => {
     expect(lastTool(record)).toMatchObject({ state: "output-denied", input: { command: "echo hi" } });
   });
 
-  it("一直允许: the allowlist entry goes to its own route, the approval goes as an answer", async () => {
+  it("一直允许: the entries ride on the answer, and the list is written when the answer is taken", async () => {
     const { app, thread } = await fixture();
     await chat(app, thread.id, { message: user("u1", "[审批] 跑一下") });
     const parked = await settled(app, thread.id, "awaiting-approval");
+    const allowlist = async () => ((await (await request(app, "/api/settings")).json()) as { allowlist: string[] }).allowlist;
+    const before = await allowlist();
 
-    expect((await postJson(app, "/api/settings/allowlist", { tool: "bash" })).status).toBe(200);
-    expect(await chat(app, thread.id, approve(parked))).toEqual({ status: 200 });
+    const body = approve(parked) as { answers: TurnAnswers };
+    const always = { answers: { ...body.answers, approvals: body.answers.approvals.map((answer) => ({ ...answer, always: ["bash(echo)", " bash(echo) ", "bash(ls)"] })) } };
+    expect(await chat(app, thread.id, always)).toEqual({ status: 200 });
     const record = await settled(app, thread.id, "idle");
 
     expect(lastTool(record)).toMatchObject({ state: "output-available" });
-    expect(((await (await request(app, "/api/settings")).json()) as { allowlist: string[] }).allowlist).toContain("bash");
+    expect(await allowlist()).toEqual([...before, "bash(echo)", "bash(ls)"]);
+  });
+
+  it("一直允许 on an answer that is refused writes nothing; on a 拒绝 it writes nothing either", async () => {
+    const { app, thread } = await fixture();
+    await chat(app, thread.id, { message: user("u1", "[审批] 跑一下") });
+    const parked = await settled(app, thread.id, "awaiting-approval");
+    const allowlist = async () => ((await (await request(app, "/api/settings")).json()) as { allowlist: string[] }).allowlist;
+    const before = await allowlist();
+    const withAlways = (approved: boolean) => {
+      const body = approve(parked, approved) as { answers: TurnAnswers };
+      return { answers: { ...body.answers, approvals: body.answers.approvals.map((answer) => ({ ...answer, always: ["bash(echo)"] })) } };
+    };
+
+    expect((await postJson(app, `/api/chat/${thread.id}/stop`, {})).status).toBe(204);
+    expect(await chat(app, thread.id, withAlways(true))).toEqual(stale);
+    expect(await allowlist()).toEqual(before);
+
+    await chat(app, thread.id, { message: user("u2", "[审批] 再跑一下") });
+    await settled(app, thread.id, "awaiting-approval");
+    const again = await getThread(app, thread.id);
+    const denied = approve(again, false) as { answers: TurnAnswers };
+    expect(await chat(app, thread.id, { answers: { ...denied.answers, approvals: denied.answers.approvals.map((answer) => ({ ...answer, always: ["bash(echo)"] })) } })).toEqual({ status: 200 });
+    await settled(app, thread.id, "idle");
+    expect(await allowlist()).toEqual(before);
+
+    // Entries that are not names are a malformed request, not an empty list.
+    expect(() => readChatRequest({ answers: { messageId: "a1", approvals: [{ id: "ap", approved: true, always: [""] }] } })).toThrowError(expect.objectContaining({ code: "invalid_answers" }));
+    expect(() => readChatRequest({ answers: { messageId: "a1", approvals: [{ id: "ap", approved: true, always: "bash" }] } })).toThrowError(expect.objectContaining({ code: "invalid_answers" }));
   });
 
   it("a question card: the choices go as an output, and nothing else the client lists is taken", async () => {

@@ -542,11 +542,6 @@ export function createClient(token: string) {
     /** 提供商排序: the whole「已添加」list's order, by subscription or provider id. */
     putProviderOrder: (order: readonly string[]) => api<Settings>("/settings/provider-order", token, { method: "PUT", json: { order } }).then(notifyModels),
     /**
-     * 「一直允许」 on an approval card: one tool onto the global allowlist, right
-     * now — it is clicked mid-turn, so it cannot go through the settings draft.
-     */
-    allowTool: (tool: string) => api<Settings>("/settings/allowlist", token, { method: "POST", json: { tool } }),
-    /**
      * 设置 → 一直允许's ×: one tool back off. The server edits the list it holds,
      * so an entry another window or a card added meanwhile is not dropped along
      * with it, as a `putSettings` of this page's copy of the list would.

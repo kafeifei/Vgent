@@ -567,15 +567,12 @@ export function useWorkbench(token: string) {
               }),
 
       /**
-       * 「一直允许」: more entries on the *global* allowlist, from an approval
-       * card. One POST each, chained — each one reads the stored list before it
-       * writes, so firing them together would lose all but the last.
+       * What the answer to an approval card also puts on the *global*
+       * allowlist: the entries of 「一直允许」, or nothing for a plain 允许 / 拒绝.
+       * Said before the answer is given to the chat; the entries go up with it,
+       * in the one request, and the server writes the list when it takes the answer.
        */
-      allowTools: (entries: readonly string[]) => {
-        void entries
-          .reduce((chain, entry) => chain.then(() => client.allowTool(entry)).then(() => {}), Promise.resolve())
-          .catch((error: Error) => toast(error.message));
-      },
+      allowAlways: (threadId: string, approvalId: string, entries?: readonly string[]) => chats.allowAlways(threadId, approvalId, entries),
 
       // 归档 also reclaims the task's worktree, and un-archiving restores it.
       // The row moves at once; the PATCH answers when the worktree is done, and

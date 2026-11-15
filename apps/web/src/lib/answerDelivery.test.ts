@@ -405,6 +405,77 @@ describe("an answer the server refused", () => {
   });
 });
 
+describe("「一直允许」 goes with the answer", () => {
+  const allowlist = async (w: World): Promise<string[]> => ((await (await w.direct("/api/settings")).json()) as { allowlist: string[] }).allowlist;
+
+  it("one request carries the 允许 and the entries, and the list is written by the time the turn has continued", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[审批] 跑一下");
+    const [card] = approvalIds(here.chat.messages.at(-1));
+    const before = await allowlist(w);
+
+    here.chats.allowAlways(w.thread.id, card!, ["bash(echo)"]);
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(() => expect(JSON.stringify(here.chat.messages.at(-1))).toContain("续跑完成"), { timeout: 15_000 });
+    const stored = await w.settled("idle");
+
+    expect(w.answersBy(false).map((post) => post.body)).toEqual([
+      { answers: { messageId: stored.messages.at(-1)!.id, approvals: [{ id: card, approved: true, always: ["bash(echo)"] }], outputs: [] } },
+    ]);
+    expect(await allowlist(w)).toEqual([...before, "bash(echo)"]);
+    // Nothing else wrote the list: no request to the allowlist route went out.
+    expect(w.posts.every((post) => post.thread === w.thread.id)).toBe(true);
+  });
+
+  it("the server is away: nothing is on the list, and the answer sent again on reconnect still carries the entries", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[审批] 跑一下");
+    const [card] = approvalIds(here.chat.messages.at(-1));
+    const before = await allowlist(w);
+
+    w.net.fault = unreachable;
+    here.chats.allowAlways(w.thread.id, card!, ["bash(echo)"]);
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(() => expect(here.errors).toHaveLength(1), { timeout: 15_000 });
+    expect(states(here.chat.messages.at(-1))).toEqual(["approval-requested"]);
+    w.net.fault = undefined;
+    expect(await allowlist(w)).toEqual(before);
+
+    await here.reconnect();
+    await vi.waitFor(() => expect(JSON.stringify(here.chat.messages.at(-1))).toContain("续跑完成"), { timeout: 15_000 });
+    await w.settled("idle");
+    expect(w.answersBy(false).map((post) => [post.delivered, (post.body.answers as { approvals: unknown[] }).approvals])).toEqual([
+      [false, [{ id: card, approved: true, always: ["bash(echo)"] }]],
+      [true, [{ id: card, approved: true, always: ["bash(echo)"] }]],
+    ]);
+    expect(await allowlist(w)).toEqual([...before, "bash(echo)"]);
+  });
+
+  it("refused: the card is back up, and a plain 允许 on it afterwards allows nothing for good", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[审批] 跑一下");
+    const [card] = approvalIds(here.chat.messages.at(-1));
+    const before = await allowlist(w);
+
+    w.engine.state.unavailable = true;
+    here.chats.allowAlways(w.thread.id, card!, ["bash(echo)"]);
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(() => expect(here.errors).toHaveLength(1), { timeout: 15_000 });
+    await vi.waitFor(() => expect(states(here.chat.messages.at(-1))).toEqual(["approval-requested"]), { timeout: 15_000 });
+    await w.calm();
+
+    w.engine.state.unavailable = false;
+    here.chats.allowAlways(w.thread.id, card!);
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(() => expect(JSON.stringify(here.chat.messages.at(-1))).toContain("续跑完成"), { timeout: 15_000 });
+    await w.settled("idle");
+    expect((w.answersBy(false).at(-1)!.body.answers as { approvals: unknown[] }).approvals).toEqual([{ id: card, approved: true }]);
+  });
+});
+
 describe("an answer that did not get through", () => {
   it("the server is away: the card is unanswered again at once, and the answer goes out once when the connection returns", async () => {
     const w = await world();

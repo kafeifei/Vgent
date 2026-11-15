@@ -4,7 +4,7 @@ import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } 
 import { shouldSendAutomatically } from "./autoSend";
 import { chatRequestBody, stillOpen } from "./chatRequest";
 import { withResumePrelude } from "./resumeChunks";
-import type { ThreadRecord, ThreadStatus, ThreadSummary, TurnAnswers } from "./types";
+import type { ChatRequestBody, ThreadRecord, ThreadStatus, ThreadSummary, TurnAnswers } from "./types";
 import { LIVE_STATUSES } from "./types";
 
 /**
@@ -198,6 +198,8 @@ export class ThreadChats {
   private readonly unsent = new Map<string, { answers: TurnAnswers; shown: readonly UIMessage[] }>();
   /** Chats whose next request is that re-send. */
   private readonly resending = new Set<string>();
+  /** 「一直允许」: per task, what each 允许 not yet taken by the server also puts on the global allowlist. */
+  private readonly always = new Map<string, Map<string, string[]>>();
   /** Bumped by `dispose()`; every in-flight promise checks it before writing. */
   private generation = 0;
 
@@ -247,6 +249,31 @@ export class ThreadChats {
     if (summary != null) this.reconcile(summary);
   }
 
+  /**
+   * 「一直允许」 on an approval card, or — `entries` left out — a plain 允许 /
+   * 拒绝 on it: what the answer to that card also puts on the global allowlist.
+   * Called before the SDK is given the answer; the entries then go up in the
+   * same request (`withAlways`), so the list and the answer cannot part ways.
+   */
+  allowAlways(threadId: string, approvalId: string, entries?: readonly string[]): void {
+    const cards = this.always.get(threadId) ?? new Map<string, string[]>();
+    if (entries != null && entries.length > 0) cards.set(approvalId, [...entries]);
+    else cards.delete(approvalId);
+    if (cards.size > 0) this.always.set(threadId, cards);
+    else this.always.delete(threadId);
+  }
+
+  /** A request's answers with their 「一直允许」 entries on: only on a 允许, only for the card they were clicked on. */
+  private withAlways(threadId: string, request: ChatRequestBody | undefined): ChatRequestBody | undefined {
+    const cards = this.always.get(threadId);
+    if (cards == null || request == null || !("answers" in request)) return request;
+    const approvals = request.answers.approvals.map((answer) => {
+      const always = answer.approved ? cards.get(answer.id) : undefined;
+      return always != null ? { ...answer, always } : answer;
+    });
+    return { answers: { ...request.answers, approvals } };
+  }
+
   /** Awaits the initial history load, so a view never renders a half-filled chat. */
   whenReady(threadId: string): Promise<void> {
     this.get(threadId);
@@ -264,7 +291,7 @@ export class ThreadChats {
         // Only what is new goes up — the prompt, or the answers to what the
         // turn stopped on — never the conversation the server already holds.
         prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => {
-          const request = chatRequestBody(messages);
+          const request = this.withAlways(threadId, chatRequestBody(messages));
           // Kept for the `fetch` right below: which answers are on their way.
           if (request != null && "answers" in request) this.posting.set(threadId, { answers: request.answers, again: this.resending.delete(threadId) });
           else this.posting.delete(threadId);
@@ -304,6 +331,7 @@ export class ThreadChats {
               // the messages: nothing is owed, and nothing older is the truth.
               this.unsent.delete(threadId);
               this.settled.delete(threadId);
+              this.always.delete(threadId);
             } else if (answering != null && generation === this.generation) {
               const failure = await this.refusedAnswers(threadId, answering, response);
               if (failure != null) throw failure;
@@ -410,6 +438,8 @@ export class ThreadChats {
       this.unsent.set(threadId, { answers: failure.answers, shown: chat.messages });
     } else {
       this.unsent.delete(threadId);
+      // The card is back up; whatever is clicked on it next says for itself what it allows.
+      this.always.delete(threadId);
       // Should the read that follows not come off, the next attach must not take the chat for current.
       this.hydratedAt.delete(threadId);
     }
@@ -492,9 +522,12 @@ export class ThreadChats {
     if (owed == null) return false;
     this.unsent.delete(threadId);
     const open = stillOpen(chat.messages.at(-1), owed.answers);
-    if (open == null) return false;
+    if (open == null) {
+      this.always.delete(threadId);
+      return false;
+    }
     this.resending.add(threadId);
-    for (const approval of open.approvals) await chat.addToolApprovalResponse(approval);
+    for (const { always: _entries, ...approval } of open.approvals) await chat.addToolApprovalResponse(approval);
     for (const { tool, ...output } of open.outputs) {
       // `tool` only types the call; the SDK finds the part by `toolCallId`.
       if ("errorText" in output) await chat.addToolOutput({ tool: tool as never, toolCallId: output.toolCallId, state: "output-error", errorText: output.errorText });

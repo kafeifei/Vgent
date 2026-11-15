@@ -28,6 +28,12 @@ export interface ApprovalAnswer {
   id: string;
   approved: boolean;
   reason?: string;
+  /**
+   * 「一直允许」: what this 允许 also puts on the global allowlist. It travels
+   * with the answer so the two are one request — the list is written when, and
+   * only when, the answer is taken (`alwaysAllowed`).
+   */
+  always?: string[];
 }
 
 /** What the human gave a call that waits on them — a question card's choices — or why they could not. */
@@ -69,9 +75,11 @@ function readAnswers(value: unknown): TurnAnswers {
   return {
     messageId,
     approvals: approvals.map((entry: unknown): ApprovalAnswer => {
-      const { id, approved, reason } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+      const { id, approved, reason, always } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
       if (typeof id !== "string" || typeof approved !== "boolean" || (reason != null && typeof reason !== "string")) throw invalidAnswers();
-      return { id, approved, ...(typeof reason === "string" ? { reason } : {}) };
+      if (always != null && (!Array.isArray(always) || always.some((name) => typeof name !== "string" || name.trim() === ""))) throw invalidAnswers();
+      const names = Array.isArray(always) ? [...new Set(always.map((name: string) => name.trim()))] : [];
+      return { id, approved, ...(typeof reason === "string" ? { reason } : {}), ...(names.length > 0 ? { always: names } : {}) };
     }),
     outputs: outputs.map((entry: unknown): OutputAnswer => {
       const fields = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
@@ -106,6 +114,11 @@ export function answersIn(message: UIMessage): TurnAnswers {
     }
   }
   return { messageId: message.id, approvals, outputs };
+}
+
+/** What the 允许s of a request add to the global allowlist. A 拒绝 adds nothing, whatever it carries. */
+export function alwaysAllowed(answers: TurnAnswers): string[] {
+  return [...new Set(answers.approvals.flatMap((answer) => (answer.approved ? (answer.always ?? []) : [])))];
 }
 
 /**

@@ -21,6 +21,7 @@ import {
   type ConversationView,
   type EntryId,
   type EntryRecord,
+  type Extension,
   type JsonObject,
   type LiveState,
   type ModelRef,
@@ -34,7 +35,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createBashTool, createCodingTools, type ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { askUserQuestionsInputSchema, askUserQuestionsTool, decideApproval } from "@vgent/engine";
+import { askUserQuestionsInputSchema, askUserQuestionsTool, decideApproval, type McpServerConfig } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import { commandBaseEnv, createCodingTools as createInHouseTools, isInsideGitMetadata, resolveToolPath, type GrepMatch } from "@vgent/tools";
 import { asSchema, type LanguageModelUsage, type ModelMessage, type TextStreamPart, type ToolSet } from "ai";
@@ -44,6 +45,7 @@ import { RESTART_RESUME_TEXT } from "../restart.js";
 import type { ThreadMessageMetadata } from "../types.js";
 import { addUsage, finishStep } from "./codex-native.js";
 import { createTiedPiEnv } from "./pi-env.js";
+import { connectPiMcpServers, type PiMcpConnection } from "./pi-mcp.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 
 type Part = TextStreamPart<ToolSet>;
@@ -66,6 +68,10 @@ export interface PiRunnerOptions {
   sections: readonly PiPromptSection[];
   /** What a 计划 turn is told on top of `sections`; it is in the prompt for exactly as long as the task is in that mode. */
   planSection: PiPromptSection;
+  /** 设置页的 MCP 服务: connected for the runner's life, their tools offered beside Pi's own. */
+  mcpServers?: readonly McpServerConfig[];
+  /** Test seam: how long a server gets to connect, instead of 30 s. */
+  mcpTimeoutMs?: number;
   /** Test seam: when Pi compacts and how much it keeps word for word, instead of the package's defaults. */
   compaction?: CompactionSettings;
   /**
@@ -201,8 +207,9 @@ function piToolOutput(name: string, input: Obj, message: ToolResultMessage, diag
   if (name === "write") {
     return { path: input.file_path, ...(typeof input.content === "string" ? { bytes: Buffer.byteLength(input.content, "utf8") } : {}), ...noted };
   }
-  // The in-house tools themselves ran these: their output is already the shape their cards read.
-  if ((name === "grep" || name === "glob") && typeof message.details === "object" && message.details != null) return { ...(message.details as Obj), ...noted };
+  // The in-house tools themselves ran these, and an MCP tool's details are the server's own content blocks
+  // (`pi-mcp.ts`): either way the shape the tool's card reads.
+  if ((name === "grep" || name === "glob" || name.startsWith("mcp__")) && typeof message.details === "object" && message.details != null) return { ...(message.details as Obj), ...noted };
   return { output: text, ...(message.details != null ? { details: message.details } : {}), ...noted };
 }
 
@@ -695,7 +702,8 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   registry.install(host);
   registry.install(plan);
   /** What a conversation runs with unless it says otherwise: everything but the plan extension. */
-  const selected = [coding, host];
+  const selected: Extension[] = [coding, host];
+  let mcp: PiMcpConnection | undefined;
   const planTools = [...coding.tools!, ...host.tools!, ...plan.tools!].filter((tool) => PLAN_TOOL_NAMES.has(tool.name));
 
   const dir = piSessionDir(ctx.dataDir, ctx.thread.id);
@@ -707,6 +715,19 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   const storage = await openNodeSqliteStorage(join(dir, "session.sqlite"));
   let harness: Harness;
   try {
+    // 设置页的 MCP 服务, connected for this runner. A 计划 turn has none of their tools, so it starts none of them.
+    if (!ctx.planMode && (options.mcpServers?.length ?? 0) > 0) {
+      mcp = await connectPiMcpServers(options.mcpServers!, {
+        log: ctx.log,
+        owner: ctx.thread.id,
+        outputDir: join(ctx.dataDir, "outputs", ctx.thread.id, "pi-mcp"),
+        ...(options.mcpTimeoutMs != null ? { timeoutMs: options.mcpTimeoutMs } : {}),
+      });
+      for (const extension of mcp.extensions) {
+        registry.install(extension);
+        selected.push(extension);
+      }
+    }
     harness = await Harness.open(
       storage,
       {
@@ -728,6 +749,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
       context,
     );
   } catch (error) {
+    await mcp?.close();
     await storage.close(context).catch(() => {});
     throw error;
   }
@@ -744,6 +766,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     }
     await watch.stop().catch(() => {});
     await harness.close(context).catch((error) => ctx.log.warn(`关闭 Pi 会话失败 (thread ${ctx.thread.id})`, error));
+    await mcp?.close();
   };
 
   const agent: AgentChange = {
@@ -762,6 +785,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
       return { root: conversation, watch: await conversation.watch(context, { min: 200, max: 400 }) };
     } catch (error) {
       await harness.close(context).catch(() => {});
+      await mcp?.close();
       throw error;
     }
   })();

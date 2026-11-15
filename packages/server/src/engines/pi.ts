@@ -2,11 +2,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { CompactionSettings, Harness, ModelRef } from "@earendil-works/pi-durable";
-import { agentInstructionsSection, loadAgentInstructions, loadSkillsIndex, planModeInstructions, type SkillSummary } from "@vgent/engine";
+import { agentInstructionsSection, loadAgentInstructions, loadSkillsIndex, planModeInstructions, type McpServerConfig, type SkillSummary } from "@vgent/engine";
 import { describeSubscriptionAuth, type ProviderAgent, type ProviderProtocol } from "@vgent/providers";
 import { DEFAULT_ACCOUNT } from "../accounts/spec.js";
 import { EngineUnavailableError } from "../errors.js";
 import { createProviderStore } from "../store/providers.js";
+import { createSettingsStore } from "../store/settings.js";
 import type { EngineDescriptor } from "./capabilities.js";
 import { buildPiModelRoute, PI_PROVIDER_PROTOCOLS, piThinkingLevel, planPiModel, type PiModelFacts } from "./pi-models.js";
 import { createPiRunner, type PiPromptSection } from "./pi-runner.js";
@@ -15,7 +16,8 @@ import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from 
 /**
  * 引擎能力表, the Pi Durable row. It asks before a tool runs, puts questions
  * to the user, takes a message mid-turn, compacts when asked and plans
- * read-only; MCP and memory it does not have.
+ * read-only. Of「MCP、技能、记忆」it has the first two — the settings page's MCP
+ * servers and the skills index — and no memory, so that row stays off.
  */
 const DESCRIPTOR: EngineDescriptor = {
   id: "pi",
@@ -28,6 +30,7 @@ const DESCRIPTOR: EngineDescriptor = {
     planMode: true,
     // `/compact` is not a prompt here: the runner starts Pi's own compaction task instead of submitting it.
     compact: true,
+    // MCP servers and skills are there; memory is not, and the row means all three.
     extensions: false,
     // Pushed: an input submitted while the run is busy is placed after the current tool round.
     steer: true,
@@ -108,6 +111,10 @@ export interface PiEngineFactoryOptions {
   onHarness?: (harness: Harness) => void;
   /** Test seam: see `PiRunnerOptions.compaction`. */
   compaction?: CompactionSettings;
+  /** Test seam: these MCP servers instead of the ones in the settings. */
+  mcpServers?: readonly McpServerConfig[];
+  /** Test seam: see `PiRunnerOptions.mcpTimeoutMs`. */
+  mcpTimeoutMs?: number;
 }
 
 /**
@@ -137,8 +144,12 @@ export function createPiEngineFactory(options: PiEngineFactoryOptions = {}): Eng
 
     async create(ctx: EngineContext): Promise<EngineRunner> {
       const sections = await promptSections(ctx.project.repoPath);
+      // Read per turn, like the in-house engine: a server added in settings is there on the next message.
+      const mcpServers = options.mcpServers ?? (await createSettingsStore(ctx.dataDir, ctx.log).get()).mcpServers ?? [];
       const hooks = {
         planSection: PLAN_SECTION,
+        mcpServers,
+        ...(options.mcpTimeoutMs != null ? { mcpTimeoutMs: options.mcpTimeoutMs } : {}),
         ...(options.onHarness != null ? { onHarness: options.onHarness } : {}),
         ...(options.compaction != null ? { compaction: options.compaction } : {}),
       };

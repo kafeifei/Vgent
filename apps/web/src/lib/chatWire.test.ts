@@ -280,7 +280,7 @@ describe("the chat route, client to server", () => {
     await expect(chats.send(chat.id, "别把我吞了")).rejects.toThrow();
     expect(chat.messages).toEqual([]);
     expect(userTexts((await record()).messages)).toEqual(["[慢] 慢慢来"]);
-    await vi.waitFor(() => expect(errors.join()).toContain("已在运行"));
+    await vi.waitFor(() => expect(errors.join()).toContain("这个任务正在运行"));
 
     engine.release();
     await settled("idle");

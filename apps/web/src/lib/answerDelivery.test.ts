@@ -466,6 +466,55 @@ describe("a second page opens the task while the answered turn is still going", 
   });
 });
 
+describe("a turn stopped from somewhere else", () => {
+  it("stays stopped: the page that answered its card does not post the answers again when its stream ends", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[审批] 跑一下");
+    const [card] = approvalIds(here.chat.messages.at(-1));
+
+    w.engine.hold();
+    await here.chat.addToolApprovalResponse({ id: card!, approved: true });
+    await vi.waitFor(async () => expect((await w.record()).status).toBe("running"), { timeout: 15_000 });
+    await vi.waitFor(() => expect(here.chat.status).toBe("streaming"), { timeout: 15_000 });
+
+    // Another window's 停止, or 「打断并发送」 from the queue: not this chat's own `stop()`.
+    expect((await w.direct(`/api/chat/${w.thread.id}/stop`, { method: "POST" })).status).toBe(204);
+    await idle(here.chat);
+    await here.sync();
+    await w.calm();
+    await quiet();
+
+    const stored = await w.settled("interrupted");
+    expect(w.answersBy(false)).toHaveLength(1);
+    expect(w.engine.seen).toHaveLength(2);
+    expect(states(stored.messages.at(-1))).toEqual(["output-error"]);
+    expect(states(here.chat.messages.at(-1))).toEqual(["output-error"]);
+    expect(here.errors).toEqual([]);
+  });
+
+  it("a card answered on this page is still sent by itself, also when the click lands while the stream is ending", async () => {
+    const w = await world();
+    const here = w.client();
+    await waitingOn(w, here, "[双审批] 跑两个");
+    const [first, second] = approvalIds(here.chat.messages.at(-1));
+
+    await here.chat.addToolApprovalResponse({ id: first!, approved: true });
+    await quiet();
+    // One of two answered: nothing goes out, and a snapshot does not put the answered card back.
+    expect(w.answersBy(false)).toHaveLength(0);
+    await w.direct(`/api/threads/${w.thread.id}/queue`, { method: "POST", body: JSON.stringify({ text: "顺便看下日志", mode: "queue" }) });
+    await here.sync();
+    await w.calm();
+    expect(states(here.chat.messages.at(-1))).toEqual(["approval-responded", "approval-requested"]);
+
+    await here.chat.addToolApprovalResponse({ id: second!, approved: true });
+    await vi.waitFor(() => expect(JSON.stringify(here.chat.messages.at(-1))).toContain("续跑完成"), { timeout: 15_000 });
+    expect(w.answersBy(false)).toHaveLength(1);
+    expect((w.answersBy(false)[0]!.body.answers as { approvals: unknown[] }).approvals).toEqual([{ id: first, approved: true }, { id: second, approved: true }]);
+  });
+});
+
 describe("「一直允许」 goes with the answer", () => {
   const allowlist = async (w: World): Promise<string[]> => ((await (await w.direct("/api/settings")).json()) as { allowlist: string[] }).allowlist;
 

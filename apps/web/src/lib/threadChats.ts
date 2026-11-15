@@ -1,5 +1,5 @@
 import { Chat } from "@ai-sdk/react";
-import { DefaultChatTransport, type FileUIPart, type UIMessage } from "ai";
+import { DefaultChatTransport, isToolUIPart, type FileUIPart, type UIMessage } from "ai";
 import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } from "./api";
 import { shouldSendAutomatically } from "./autoSend";
 import { chatRequestBody, stillOpen } from "./chatRequest";
@@ -177,6 +177,16 @@ export class ThreadChats {
   private readonly unsent = new Map<string, { answers: TurnAnswers; shown: readonly UIMessage[] }>();
   /** Chats whose next request is that re-send. */
   private readonly resending = new Set<string>();
+  /**
+   * Tasks whose chat holds an answer the human gave on this page — 允许 / 拒绝
+   * on a card, a question's choices — that has not gone out yet. It is what
+   * lets a chat send by itself (`sendAutomaticallyWhen`): the SDK asks that
+   * after every stream that ends, and a message that merely *looks* answered
+   * is not a reason to post. A turn another window stopped ends its stream
+   * with every call closed, which reads exactly like a step whose answers are
+   * all in; sent on, it started the stopped turn again.
+   */
+  private readonly answeredHere = new Set<string>();
   /** 「一直允许」: per task, what each 允许 not yet taken by the server also puts on the global allowlist. */
   private readonly always = new Map<string, Map<string, string[]>>();
   /** Bumped by `dispose()`; every in-flight promise checks it before writing. */
@@ -271,6 +281,8 @@ export class ThreadChats {
         // turn stopped on — never the conversation the server already holds.
         prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => {
           const request = this.withAlways(threadId, chatRequestBody(messages));
+          // Whatever the human answered here is in this request.
+          this.answeredHere.delete(threadId);
           // Kept for the `fetch` right below: which answers are on their way.
           if (request != null && "answers" in request) this.posting.set(threadId, { answers: request.answers, again: this.resending.delete(threadId) });
           else this.posting.delete(threadId);
@@ -325,7 +337,7 @@ export class ThreadChats {
       // the last assistant message the server sends that message's chunks
       // first (`resume-prelude.ts`), so nothing here depends on the copy held.
     );
-    return new Chat<UIMessage>({
+    const chat = new Chat<UIMessage>({
       id: threadId,
       messages: [],
       transport,
@@ -333,7 +345,7 @@ export class ThreadChats {
       // an existing instance it ignores every other `ChatInit` field, so an
       // approval answered in the UI would never be posted back. A chat cut off
       // mid-turn still ends its request, and must not post its partial state.
-      sendAutomaticallyWhen: (options) => !this.detached.has(threadId) && shouldSendAutomatically(options),
+      sendAutomaticallyWhen: (options) => !this.detached.has(threadId) && this.answeredHere.has(threadId) && shouldSendAutomatically(options),
       onError: (error) => {
         if (generation !== this.generation) return;
         if (error instanceof UndeliveredAnswers) {
@@ -355,6 +367,20 @@ export class ThreadChats {
         if (this.chats.get(threadId)?.messages === messages) this.settled.set(threadId, messages);
       },
     });
+    // Every way an answer gets into the chat goes through these two — `useChat`
+    // hands out the instance's own — so this is where 「answered on this page」
+    // is known (see `answeredHere`).
+    const approve = chat.addToolApprovalResponse;
+    chat.addToolApprovalResponse = (answer) => {
+      this.answeredHere.add(threadId);
+      return approve(answer);
+    };
+    const output = chat.addToolOutput;
+    chat.addToolOutput = (answer) => {
+      this.answeredHere.add(threadId);
+      return output(answer);
+    };
+    return chat;
   }
 
   /**
@@ -562,7 +588,31 @@ export class ThreadChats {
     if (isLive(this.latest.get(threadId)?.status ?? "idle")) void this.resume(threadId);
   }
 
+  /**
+   * Whether a chat holds answers the record does not have yet and still waits
+   * for: some cards of a step answered on this page, the rest not, so nothing
+   * has been sent. Replacing the chat with the record then would put the
+   * answered cards back to 「等待批准」 and lose the clicks. Once the record is
+   * no longer waiting on that step — answered elsewhere, stopped — it is the
+   * truth again.
+   */
+  private holdsAnswers(threadId: string, chat: Chat<UIMessage>, record: ThreadRecord): boolean {
+    if (!this.answeredHere.has(threadId)) return false;
+    const theirs = record.messages.at(-1);
+    const waiting =
+      theirs?.role === "assistant" &&
+      theirs.id === chat.messages.at(-1)?.id &&
+      theirs.parts.some((part) => isToolUIPart(part) && (part.state === "approval-requested" || (part.state === "input-available" && part.providerExecuted !== true)));
+    if (!waiting) this.answeredHere.delete(threadId);
+    return waiting;
+  }
+
   private hydrate(threadId: string, chat: Chat<UIMessage>, record: ThreadRecord): void {
+    if (this.holdsAnswers(threadId, chat, record)) {
+      // Read, and nothing in it this chat is to take: not read again for this `updatedAt`.
+      this.hydratedAt.set(threadId, record.updatedAt);
+      return;
+    }
     chat.messages = record.messages;
     this.settled.set(threadId, chat.messages);
     this.hydratedAt.set(threadId, record.updatedAt);
@@ -696,6 +746,10 @@ export class ThreadChats {
   private async resume(threadId: string): Promise<void> {
     const chat = this.chats.get(threadId);
     if (chat == null || this.resuming.has(threadId) || threadId !== this.focused) return;
+    // A request of this chat's own is on its way or streaming — an answer given
+    // while the record was being read, say. Its response is the turn's stream;
+    // a second one joined beside it would have two streams writing one message.
+    if (chat.status === "submitted" || chat.status === "streaming") return;
     const generation = this.generation;
     // The answer is about the task as the snapshot showed it when the request left.
     const asked = this.latest.get(threadId)?.updatedAt;

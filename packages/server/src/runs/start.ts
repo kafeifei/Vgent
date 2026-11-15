@@ -4,7 +4,7 @@
  * (`PendingStart`). `startTurnUnlocked` is the one path into `runTurn`.
  */
 import { safeValidateUIMessages, type FileUIPart, type UIMessage } from "ai";
-import { alwaysAllowed, answerOpenTurn, answersIn, type ChatRequest } from "../chat-request.js";
+import { alwaysAllowed, answerOpenTurn, answersIn, ContinuationStaleError, type ChatRequest } from "../chat-request.js";
 import type { ChunkHub } from "../chunk-hub.js";
 import { createChunkHub } from "../chunk-hub.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../errors.js";
@@ -64,6 +64,12 @@ export function createTurnStarts(
     host: boolean,
   ): Promise<{ prompt: UIMessage } | { continued: UIMessage[] }> => {
     const continueWith = async (answers: Parameters<typeof answerOpenTurn>[1]): Promise<{ continued: UIMessage[] }> => {
+      // Answers continue a turn that is waiting for them, and only that. A turn
+      // that was stopped, or failed, has every call closed — which reads like a
+      // step whose answers are all in (`readyToContinue`), and a client whose
+      // stream ended that way used to post on and start the turn again, undoing
+      // a 停止 clicked in another window.
+      if (thread.status !== "awaiting-approval" && thread.status !== "awaiting-input") throw new ContinuationStaleError();
       const continued = answerOpenTurn(thread.messages, answers);
       // The answered message is the record's own plus what the client gave;
       // it is checked the way the copy a client used to post was.

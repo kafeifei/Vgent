@@ -34,7 +34,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createBashTool, createCodingTools, type ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { decideApproval } from "@vgent/engine";
+import { askUserQuestionsInputSchema, askUserQuestionsTool, decideApproval } from "@vgent/engine";
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import { commandBaseEnv, createCodingTools as createInHouseTools, isInsideGitMetadata, resolveToolPath, type GrepMatch } from "@vgent/tools";
 import { asSchema, type LanguageModelUsage, type ModelMessage, type TextStreamPart, type ToolSet } from "ai";
@@ -214,13 +214,19 @@ function piToolOutput(name: string, input: Obj, message: ToolResultMessage, diag
 let images: Promise<ImageProcessor> | undefined;
 const imageProcessor = (): Promise<ImageProcessor> => (images ??= createNodePhotonImages());
 
+/** The question tool, under the name the workbench draws its card for. */
+const ASK_TOOL_NAME = "askUserQuestions";
+
+/** What came back for a question: the human's answer, or why the workbench could not get one. */
+type QuestionAnswer = { output: unknown } | { error: string };
+
 /**
  * What a 计划 turn may call, as the in-house engine's plan turn has it: tools that look, no shell and nothing that
  * writes. Everything else is taken out of the conversation's tools for as long as the task is in the mode. Pi
  * resolves a call against those when it is about to run, so a call to anything else — one the model makes anyway, or
  * one an Agent turn made and a restart left waiting — ends as `tool_unavailable` without running.
  */
-const PLAN_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "grep", "glob"]);
+const PLAN_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "grep", "glob", ASK_TOOL_NAME]);
 
 /** What the in-house `grep` and `glob` found, as lines the model reads; the cards get the tools' own output. */
 function searchText(name: "grep" | "glob", output: Obj): string {
@@ -333,6 +339,10 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     resolve(decision: { approved: boolean; reason?: string | undefined }): void;
   }
   const gates = new Map<string, Gate>();
+  /** `askUserQuestions` calls the human has not answered yet, by call id. */
+  const questions = new Map<string, { resolve(answer: QuestionAnswer): void }>();
+  /** … and the ones they have: the card already shows the answer, so the call's result is not shown again. */
+  const answeredQuestions = new Set<string>();
   let pauseTimer: NodeJS.Timeout | undefined;
   /** Calls the human has just let through, until their result is out: a quick one finishes before the turn parks again. */
   const answering = new Set<string>();
@@ -386,7 +396,9 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     emit({ type: "tool-input-start", id: call.id, toolName: record.name, dynamic: true });
     emit({ type: "tool-input-delta", id: call.id, delta: JSON.stringify(record.input) });
     emit({ type: "tool-input-end", id: call.id });
-    emit({ type: "tool-call", toolCallId: call.id, toolName: record.name, input: record.input, dynamic: true, providerExecuted: true });
+    // A question is the human's to answer, not the engine's to run: the workbench draws its card for a call that is
+    // not marked as executed here, and sends the answer back as the call's output.
+    emit({ type: "tool-call", toolCallId: call.id, toolName: record.name, input: record.input, dynamic: true, ...(record.name === ASK_TOOL_NAME ? {} : { providerExecuted: true }) });
     callWaiters.get(call.id)?.();
     callWaiters.delete(call.id);
     return record;
@@ -419,6 +431,14 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     // A run picked up after a crash delivers results of calls an earlier process announced.
     const { name, input } = announce({ id, ...(knownCalls.get(id) ?? { name: message.toolName, arguments: {} }) });
     preliminary.delete(id);
+    if (name === ASK_TOOL_NAME) {
+      // Answered: the card holds what the human chose. Anything else — arguments Pi refused, a wait a stop or a
+      // restart cut off — closes the card with why, so it is not left asking.
+      if (answeredQuestions.delete(id) && !message.isError) return;
+      const error = [resultText(message, diagnostics), ...diagnostics.map((entry) => entry.message)].filter((line) => line !== "").join("\n");
+      emit({ type: "tool-error", toolCallId: id, toolName: name, input, error, dynamic: true });
+      return;
+    }
     if (denied.delete(id)) {
       emit({ type: "tool-output-denied", toolCallId: id, toolName: name, providerExecuted: true });
       return;
@@ -535,7 +555,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     settle();
   };
 
-  /** Hand the stream back to the human, who has an approval to answer. */
+  /** Hand the stream back to the human, who has an approval or a question to answer. */
   const pause = () => {
     closeBlocks();
     closeStream?.();
@@ -545,7 +565,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     const deadline = Date.now() + PAUSE_MAX_WAIT_MS;
     const tick = () => {
       pauseTimer = undefined;
-      if (gates.size === 0 || completed) return;
+      if (gates.size + questions.size === 0 || completed) return;
       // A sibling call still on its way to its own approval: the cards of one round reach the human together.
       // Or a call just let through that is about to report: its result belongs with the answer that released it.
       if (Date.now() < deadline && (answering.size > 0 || undecided.some((id) => !gates.has(approvalIdOf(id))))) pauseTimer = setTimeout(tick, PAUSE_DELAY_MS);
@@ -567,7 +587,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   };
 
   /** The answer that made a call comes through the watch; its text and the call go out before the card. */
-  const announced = async (call: ToolHookCall): Promise<{ name: string; input: Obj }> => {
+  const announced = async (call: { id: string; name: string; arguments: Obj }): Promise<{ name: string; input: Obj }> => {
     if (!calls.has(call.id) && !knownCalls.has(call.id)) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, ANNOUNCE_WAIT_MS);
@@ -609,6 +629,40 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
     return { block: decision.reason != null && decision.reason !== "" ? `${DENIED_TEXT} Their reason: ${decision.reason}` : DENIED_TEXT };
   };
 
+  /**
+   * `askUserQuestions`, with the in-house tool's name, description and schemas, so the same card asks. The in-house
+   * tool has no `execute` and ends its loop; Pi's loop is not ours to end, so the call waits here until the answer
+   * comes in with the next `stream()`, as an approval does — and like an approval's, the wait is this process's:
+   * 1.5.2 has no durable gate. A stop ends it as aborted; a restart ends it as interrupted, and the model reads that.
+   */
+  const askUserQuestions = defineTool({
+    name: ASK_TOOL_NAME,
+    description: typeof askUserQuestionsTool.description === "string" ? askUserQuestionsTool.description : ASK_TOOL_NAME,
+    parameters: (await asSchema(askUserQuestionsInputSchema).jsonSchema) as object,
+    async execute(args, api, callContext) {
+      await announced({ id: api.callId, name: ASK_TOOL_NAME, arguments: args as Obj });
+      const answer = await new Promise<QuestionAnswer>((resolve, reject) => {
+        const signal = callContext.abortSignal;
+        const onAbort = () => {
+          questions.delete(api.callId);
+          reject(new Error("The question was cancelled before the user answered"));
+        };
+        if (signal?.aborted === true) return onAbort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        questions.set(api.callId, {
+          resolve: (value) => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+        });
+        schedulePause();
+      });
+      // The workbench could not put the question to the human, and said why.
+      if ("error" in answer) return { output: [{ type: "text", text: answer.error }], isError: true };
+      return { output: [{ type: "text", text: JSON.stringify(answer.output) }] };
+    },
+  });
+
   // --- the session ------------------------------------------------------------------
   const registry = createRegistry();
   const coding = createCodingTools({ images: await imageProcessor() });
@@ -623,6 +677,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
           execution.env = { ...commandBaseEnv(), ...execution.env };
         },
       }),
+      askUserQuestions,
     ],
     sections: options.sections.map((entry) => section(entry.key, () => entry.text, { tag: entry.tag !== false })),
     hooks: [hook(ToolTask, { beforeTool })],
@@ -641,7 +696,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
   registry.install(plan);
   /** What a conversation runs with unless it says otherwise: everything but the plan extension. */
   const selected = [coding, host];
-  const planTools = [...coding.tools!, ...plan.tools!].filter((tool) => PLAN_TOOL_NAMES.has(tool.name));
+  const planTools = [...coding.tools!, ...host.tools!, ...plan.tools!].filter((tool) => PLAN_TOOL_NAMES.has(tool.name));
 
   const dir = piSessionDir(ctx.dataDir, ctx.thread.id);
   // The session holds the whole transcript, file contents included: private, like the rest of a task's outputs.
@@ -886,6 +941,21 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
         if (started && !completed) {
           if (last?.role !== "tool") throw new Error("Pi approval continuation has no tool response");
           for (const part of last.content) {
+            if (part.type === "tool-result") {
+              // A question card's answer: the call that asked has been waiting for it.
+              const question = questions.get(part.toolCallId);
+              if (question == null) continue;
+              questions.delete(part.toolCallId);
+              const { output } = part;
+              const failed = output.type === "error-text" || output.type === "error-json" || output.type === "execution-denied";
+              if (!failed) answeredQuestions.add(part.toolCallId);
+              question.resolve(
+                failed
+                  ? { error: output.type === "error-text" ? output.value : output.type === "error-json" ? JSON.stringify(output.value) : (output.reason ?? "The question was declined") }
+                  : { output: "value" in output ? output.value : null },
+              );
+              continue;
+            }
             if (part.type !== "tool-approval-response") continue;
             const gate = gates.get(part.approvalId);
             if (gate == null) continue;
@@ -895,7 +965,7 @@ export async function createPiRunner(ctx: EngineContext, options: PiRunnerOption
             gate.resolve({ approved: part.approved, reason: part.reason });
           }
           // Cards still unanswered keep the turn parked.
-          if (gates.size > 0) schedulePause();
+          if (gates.size + questions.size > 0) schedulePause();
           return { stream };
         }
         // An approval answered after the process that asked is gone: the wait went with it.

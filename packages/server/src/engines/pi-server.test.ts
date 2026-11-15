@@ -79,14 +79,16 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     return (await (await request(app, "/api/threads", { method: "POST", body: { projectId: project.id, title: "Pi", engine: "pi" } })).json()) as ThreadRecord;
   };
 
-  const chat = async (app: VgentApp, threadId: string, messages: UIMessage[]): Promise<{ type: string; [key: string]: unknown }[]> => {
-    const response = await request(app, `/api/chat/${threadId}`, { method: "POST", body: { messages } });
+  /** One `POST /api/chat`, read to the end of its stream. */
+  const send = async (app: VgentApp, threadId: string, body: object): Promise<{ type: string; [key: string]: unknown }[]> => {
+    const response = await request(app, `/api/chat/${threadId}`, { method: "POST", body });
     expect(response.status).toBe(200);
     return (await response.text())
       .split("\n")
       .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
       .map((line) => JSON.parse(line.slice(6)) as { type: string });
   };
+  const chat = (app: VgentApp, threadId: string, messages: UIMessage[]) => send(app, threadId, { messages });
 
   /** Starts a turn and reads its stream until `marker` has gone by; `rest` is the turn running to its end. */
   const chatUntil = async (app: VgentApp, threadId: string, messages: UIMessage[], marker: string): Promise<{ rest: Promise<void> }> => {
@@ -123,7 +125,7 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(engines.at(-1)).toEqual({
       id: "pi",
       label: "Pi Durable",
-      capabilities: { approvals: true, askUser: false, planMode: true, compact: true, extensions: false, steer: true, customProviders: true },
+      capabilities: { approvals: true, askUser: true, planMode: true, compact: true, extensions: false, steer: true, customProviders: true },
       options: {},
     });
   });
@@ -175,6 +177,58 @@ describe("Pi Durable 引擎 · 经服务端", () => {
     expect(done.messages).toHaveLength(2);
     expect(toolParts(done.messages[1])[0]).toMatchObject({ state: "output-available", output: { exitCode: 0 } });
     expect(await readFile(join(dir, "out.txt"), "utf8")).toBe("approved\n");
+  });
+
+  describe("向用户提问", () => {
+    const QUESTIONS = { allowPartialAnswers: false, questions: [{ id: "db", question: "用哪个数据库？", options: [{ id: "pg", label: "Postgres" }, { id: "sqlite", label: "SQLite" }] }] };
+    const ANSWER = { action: "answered", answers: { db: { optionIds: ["sqlite"] } } };
+    const asking = () => fauxAssistantMessage([fauxText("需要你定一下。"), fauxToolCall("askUserQuestions", QUESTIONS, { id: "call-1" })], { stopReason: "toolUse" });
+    const resultTexts = (messages: readonly Message[]): string =>
+      messages.flatMap((message) => (message.role === "toolResult" ? message.content.map((part) => (part.type === "text" ? part.text : "")) : [])).join("");
+
+    it("shows the question card, waits for the answer, and goes on in the same message with what the user chose", async () => {
+      faux.setResponses([asking(), (transcript) => fauxAssistantMessage(`Got: ${resultTexts(transcript.messages)}`)]);
+      const app = start();
+      const thread = await task(app, "allow-reads");
+
+      await chat(app, thread.id, [user("u1", "建表")]);
+      const parked = await settled(app, thread.id, "awaiting-input");
+      const asked = parked.messages.at(-1)!;
+      // What the workbench draws the card from: the call by name, with its input, waiting, and not the engine's to run.
+      const [card] = toolParts(asked);
+      expect(card).toMatchObject({ type: "dynamic-tool", toolName: "askUserQuestions", toolCallId: "call-1", state: "input-available", input: QUESTIONS });
+      expect(card?.providerExecuted).not.toBe(true);
+      expect(faux.state.callCount).toBe(1);
+
+      // What the card posts back: the call's output, on the message that asked.
+      const chunks = await send(app, thread.id, { answers: { messageId: asked.id, approvals: [], outputs: [{ toolCallId: "call-1", output: ANSWER }] } });
+
+      expect(chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("")).toBe(`Got: ${JSON.stringify(ANSWER)}`);
+      const done = await settled(app, thread.id, "idle");
+      expect(done.messages).toHaveLength(2);
+      expect(toolParts(done.messages[1])).toHaveLength(1);
+      expect(toolParts(done.messages[1])[0]).toMatchObject({ toolName: "askUserQuestions", state: "output-available", output: ANSWER });
+      expect(faux.state.callCount).toBe(2);
+    });
+
+    it("closes the card on 停止 and takes the next message as a fresh turn that knows the question went unanswered", async () => {
+      faux.setResponses([asking()]);
+      const app = start();
+      const thread = await task(app);
+      await chat(app, thread.id, [user("u1", "建表")]);
+      await settled(app, thread.id, "awaiting-input");
+
+      expect((await request(app, `/api/chat/${thread.id}/stop`, { method: "POST" })).status).toBeLessThan(300);
+      const stopped = await settled(app, thread.id, "interrupted");
+      expect(toolParts(stopped.messages.at(-1))[0]).toMatchObject({ toolName: "askUserQuestions", state: "output-error" });
+
+      faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}; question: ${resultTexts(transcript.messages)}`)]);
+      const chunks = await chat(app, thread.id, [...stopped.messages, user("u2", "用 SQLite")]);
+      const text = chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta).join("");
+      expect(text).toContain("Users: 建表 | 用 SQLite");
+      expect(text).toContain("aborted");
+      await settled(app, thread.id, "idle");
+    });
   });
 
   it("plans read-only, leaves the reply as the task's 计划文档, and builds from it in an Agent turn", async () => {

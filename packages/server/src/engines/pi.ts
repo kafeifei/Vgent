@@ -13,17 +13,18 @@ import { createPiRunner, type PiPromptSection } from "./pi-runner.js";
 import type { EngineAccounts, EngineContext, EngineFactory, EngineRunner } from "./registry.js";
 
 /**
- * 引擎能力表, the Pi Durable row. It asks before a tool runs, takes a message
- * mid-turn, compacts when asked and plans read-only; the rest — questions to
- * the user, MCP and memory — it does not have.
+ * 引擎能力表, the Pi Durable row. It asks before a tool runs, puts questions
+ * to the user, takes a message mid-turn, compacts when asked and plans
+ * read-only; MCP and memory it does not have.
  */
 const DESCRIPTOR: EngineDescriptor = {
   id: "pi",
   label: "Pi Durable",
   capabilities: {
     approvals: true,
-    askUser: false,
-    // A 计划 turn has `read`, `grep` and `glob` and nothing that writes or runs a command.
+    // The in-house `askUserQuestions`, as a Pi tool that waits for the card's answer.
+    askUser: true,
+    // A 计划 turn has `read`, `grep`, `glob` and the question tool, and nothing that writes or runs a command.
     planMode: true,
     // `/compact` is not a prompt here: the runner starts Pi's own compaction task instead of submitting it.
     compact: true,
@@ -53,6 +54,7 @@ const PREAMBLE = `You are a coding agent working in the user's repository throug
 - Look at files with \`read\`. Change them with \`edit\` (the old text must match exactly); use \`write\` for new files and full rewrites. Everything else is \`bash\`: searching with rg, git, builds, tests.
 - Keep changes to what was asked. Do not revert or overwrite work that is not yours.
 - Some tool calls wait for the user's approval, depending on the run mode they picked. Just make the call. A call that comes back blocked was denied: respect that, and do not route the same operation through another tool.
+- When a decision is the user's to make and nothing you can read settles it, ask with \`askUserQuestions\` instead of guessing; it waits for their answer. Never use it to ask permission to run a tool.
 - Verify before you say something is done: run the build, the tests or the command that shows it, and report what you ran and what it printed. If you could not verify, say so.
 - Reply in the user's language, and end with a short account of the verified result and anything left open.`;
 
@@ -67,8 +69,8 @@ const skillsSection = (skills: readonly SkillSummary[]): string =>
  */
 const PLAN_SECTION: PiPromptSection = {
   key: "plan-mode",
-  text: `${planModeInstructions({ askTool: false })}
-- In this turn your tools are \`read\`, \`grep\` (search file contents) and \`glob\` (find files and directories by pattern), all inside the working directory. \`bash\`, \`edit\` and \`write\` are not available until the user leaves plan mode.`,
+  text: `${planModeInstructions({ askTool: true })}
+- In this turn your tools are \`read\`, \`grep\` (search file contents), \`glob\` (find files and directories by pattern) — all inside the working directory — and \`askUserQuestions\`. \`bash\`, \`edit\` and \`write\` are not available until the user leaves plan mode.`,
   tag: false,
 };
 

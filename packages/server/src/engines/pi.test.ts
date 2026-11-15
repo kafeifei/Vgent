@@ -61,8 +61,8 @@ const offeredTools = (messages: readonly Message[]): string[] => {
   const names = new Set<string>();
   for (const message of messages) {
     if (message.role !== "system") continue;
-    for (const tool of message.toolsAdded ?? []) names.add(tool.name);
     for (const tool of message.toolsRemoved ?? []) names.delete(tool.name);
+    for (const tool of message.toolsAdded ?? []) names.add(tool.name);
   }
   return [...names].sort();
 };
@@ -543,6 +543,139 @@ describe("Pi Durable 引擎", () => {
     });
   });
 
+  describe("向用户提问", () => {
+    const QUESTIONS = {
+      allowPartialAnswers: false,
+      questions: [{ id: "db", question: "用哪个数据库？", header: "数据库", options: [{ id: "pg", label: "Postgres" }, { id: "sqlite", label: "SQLite", description: "单文件" }], allowFreeForm: { secret: false } }],
+    };
+    const ask = (id = "call-1") => fauxAssistantMessage([fauxText("需要你定一下。"), fauxToolCall("askUserQuestions", QUESTIONS, { id })], { stopReason: "toolUse" });
+    const ANSWER = { action: "answered", answers: { db: { optionIds: ["sqlite"] } } };
+    /** What the workbench sends once the card is filled in: the call's output, as a tool message. */
+    const answered = (first: string, toolCallId = "call-1", output: unknown = ANSWER): ModelMessage[] => [
+      ...say(first),
+      { role: "tool", content: [{ type: "tool-result", toolCallId, toolName: "askUserQuestions", output: { type: "json", value: output as never } }] },
+    ];
+
+    it("puts the question to the user as a call that is theirs to answer, parks, and goes on in the same run with the answer", async () => {
+      faux.setResponses([ask(), (transcript) => fauxAssistantMessage(`Got: ${toolResults(transcript.messages).join("")}`)]);
+      // Asking is not something to approve, under any mode.
+      const runner = await open(context("u1", { permissionMode: "allow-reads" }));
+
+      const asked = await turn(runner, say("建表"));
+      await asked.done;
+
+      expect(typesOf(asked.parts)).toEqual(["start", "text-start", "text-delta", "text-end", "tool-input-start", "tool-input-delta", "tool-input-end", "tool-call", "finish-step"]);
+      const [call] = only(asked.parts, "tool-call");
+      expect(call).toMatchObject({ toolCallId: "call-1", toolName: "askUserQuestions", dynamic: true, input: QUESTIONS });
+      // The card is drawn for a call the engine does not run itself.
+      expect(call).not.toHaveProperty("providerExecuted");
+      expect(only(asked.parts, "tool-approval-request")).toEqual([]);
+      // Parked, not finished: nothing was asked of the model meanwhile.
+      expect(runner.hasUnfinishedTurn()).toBe(true);
+      expect(faux.state.callCount).toBe(1);
+
+      const resumed = await turn(runner, answered("建表"));
+      await resumed.done;
+
+      // The card already holds the answer, so the call's result is not shown again; the run just goes on.
+      expect(typesOf(resumed.parts)).toEqual(["start", "text-start", "text-delta", "text-end", "finish-step", "finish"]);
+      expect(textOf(resumed.parts)).toBe(`Got: ${JSON.stringify(ANSWER)}`);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+      expect(faux.state.callCount).toBe(2);
+    });
+
+    it("stays parked on an approval of the same round after the question is answered", async () => {
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("askUserQuestions", QUESTIONS, { id: "call-1" }), fauxToolCall("bash", { command: "echo made > made.txt" }, { id: "call-2" })], { stopReason: "toolUse" }),
+        (transcript) => fauxAssistantMessage(`Results: ${toolResults(transcript.messages).length}`),
+      ]);
+      const runner = await open(context("u1", { permissionMode: "allow-reads" }));
+
+      const asked = await turn(runner, say("go"));
+      await asked.done;
+      const [request] = only(asked.parts, "tool-approval-request");
+      expect(request?.toolCall.toolCallId).toBe("call-2");
+      expect(only(asked.parts, "tool-call").map((part) => part.toolName)).toEqual(["askUserQuestions", "bash"]);
+
+      const first = await turn(runner, answered("go"));
+      await first.done;
+      expect(only(first.parts, "finish")).toEqual([]);
+      expect(runner.hasUnfinishedTurn()).toBe(true);
+      expect(existsSync(join(repo, "made.txt"))).toBe(false);
+
+      const second = await turn(runner, [...say("go"), { role: "tool", content: [{ type: "tool-approval-response", approvalId: request!.approvalId, approved: true }] }]);
+      await second.done;
+      expect(textOf(second.parts)).toBe("Results: 2");
+      expect(await readFile(join(repo, "made.txt"), "utf8")).toBe("made\n");
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+    });
+
+    it("closes the card with the reason when the question cannot be asked as written, and does not park", async () => {
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("askUserQuestions", { allowPartialAnswers: false, questions: [] }, { id: "call-1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage("I will decide myself."),
+      ]);
+      const runner = await open(context("u1"));
+
+      const { parts, done } = await turn(runner, say("go"));
+      await done;
+
+      const [error] = only(parts, "tool-error");
+      expect(error).toMatchObject({ toolCallId: "call-1", toolName: "askUserQuestions" });
+      expect(error).not.toHaveProperty("providerExecuted");
+      expect(String(error?.error)).not.toBe("");
+      expect(textOf(parts)).toBe("I will decide myself.");
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+    });
+
+    it("ends the wait when the turn is stopped unanswered, and tells the model so in the next turn", async () => {
+      faux.setResponses([ask()]);
+      const runner = await open(context("u1"));
+      const asked = await turn(runner, say("建表"));
+      await asked.done;
+      expect(runner.hasUnfinishedTurn()).toBe(true);
+
+      // 停止 on a parked turn, or a new message in its place: the run manager tears the runner down.
+      const startedAt = Date.now();
+      await runner.destroy();
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(runner.hasUnfinishedTurn()).toBe(false);
+
+      faux.setResponses([(transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}; question: ${toolResults(transcript.messages).join("")}`)]);
+      const next = await open(context("u2"));
+      const after = await turn(next, say("用 SQLite"));
+      await after.done;
+      expect(textOf(after.parts)).toContain("Users: 建表 | 用 SQLite");
+      expect(textOf(after.parts)).toContain("aborted");
+      expect(only(after.parts, "tool-call")).toEqual([]);
+      expect(next.hasUnfinishedTurn()).toBe(false);
+    });
+
+    it("does not hang after a restart: the unanswered question comes back as interrupted and the run goes on", async () => {
+      faux.setResponses([ask(), (transcript) => fauxAssistantMessage(`Users: ${userTexts(transcript.messages).join(" | ")}; question: ${toolResults(transcript.messages).join("")}`)]);
+      const runner = await open(context("u1"));
+      const asked = await turn(runner, say("建表"));
+      await asked.done;
+      // The process dies with the question open.
+      await harnesses[0]!.close(BACKGROUND_CONTEXT);
+
+      // An answer to the old card finds nobody waiting, and says so instead of starting anything.
+      const late = await open(context("u1"));
+      await expect(late.stream({ messages: answered("建表"), abortSignal: new AbortController().signal })).rejects.toThrow("服务重启后未能恢复这一轮");
+
+      const next = await open(context("u2"));
+      const { parts, done } = await turn(next, say("用 SQLite"));
+      await done;
+
+      // The old call is closed in this turn's message, with what became of it, and is not asked again.
+      expect(only(parts, "tool-error")[0]).toMatchObject({ toolCallId: "call-1", toolName: "askUserQuestions" });
+      expect(String(only(parts, "tool-error")[0]?.error)).toContain("interrupted");
+      expect(textOf(parts)).toContain("Users: 建表 | 用 SQLite");
+      expect(next.hasUnfinishedTurn()).toBe(false);
+      expect(faux.state.callCount).toBe(2);
+    });
+  });
+
   describe("计划模式", () => {
     const plan = (messageId: string, extra: Partial<EngineContext> = {}) => context(messageId, { planMode: true, ...extra });
 
@@ -582,8 +715,9 @@ describe("Pi Durable 引擎", () => {
       await done;
 
       // What the model was offered, and told.
-      expect(tools).toEqual(["glob", "grep", "read"]);
+      expect(tools).toEqual(["askUserQuestions", "glob", "grep", "read"]);
       expect(sections["plan-mode"]).toContain("Plan mode. This turn is read-only");
+      expect(sections["plan-mode"]).toContain("Use `askUserQuestions`");
       expect(sections["plan-mode"]).toContain("`bash`, `edit` and `write` are not available");
       // The three that look ran, and their cards read like the in-house tools'.
       const shown = only(parts, "tool-result");
@@ -625,7 +759,7 @@ describe("Pi Durable 引擎", () => {
       const { parts, done } = await turn(building, say("按下面的计划执行。\n\n## 计划\n1. 写 out.txt。"));
       await done;
 
-      expect(tools).toEqual(["bash", "edit", "read", "write"]);
+      expect(tools).toEqual(["askUserQuestions", "bash", "edit", "read", "write"]);
       expect(sections).not.toHaveProperty("plan-mode");
       expect(only(parts, "tool-error")).toEqual([]);
       expect(await readFile(join(repo, "out.txt"), "utf8")).toBe("built");

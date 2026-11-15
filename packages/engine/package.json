@@ -27,6 +27,7 @@
     "@ai-sdk/mcp": "2.0.55",
     "zod": "4.6.7",
     "@vgent/tools": "workspace:*",
+    "@vgent/lifeline": "workspace:*",
     "@vgent/providers": "workspace:*"
   }
 }

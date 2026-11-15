@@ -10,11 +10,12 @@
  * approval is continued by a later request, and the commands have to still be
  * there, and still be stoppable, when it is.
  *
- * Every command runs in its own process group with a watchdog inside it (see
- * `WATCHED`), so the group dies with the command's shell, on `stop`, on `end`,
- * and when this process itself goes away — including by SIGKILL.
+ * Every command runs in its own process group with a watchdog inside it
+ * (`spawnTied` of `@vgent/lifeline`), so the group dies with the command's
+ * shell, on `stop`, on `end`, and when this process itself goes away —
+ * including by SIGKILL.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
@@ -22,6 +23,7 @@ import { constants } from "node:os";
 import { join } from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { spawnTied, type Tie } from "@vgent/lifeline";
 import { commandBaseEnv, DEFAULT_MAX_OUTPUT_BYTES, outputLimitNote } from "./local-runner.js";
 
 /** How many background commands one owner may have running at a time. */
@@ -39,30 +41,6 @@ const SWEEP_WAIT_MS = 500;
 
 /** Finished commands `list` still shows; older ones are forgotten (their logs stay on disk). */
 const KEPT_EXITED = 16;
-
-/**
- * What `/bin/sh -c` runs in place of the command itself. `$1` is the command.
- *
- * Standard input is a pipe whose other end this process holds and never writes
- * to. A subshell — the watchdog — blocks reading it, with SIGTERM ignored, and
- * SIGKILLs its own process group the moment the pipe closes. The pipe closes
- * when the host closes it (the shell exited, or the grace period after SIGTERM
- * ran out) and when the host process is gone, however it went. The group is
- * killed from inside, so its id cannot have been reused for something else.
- *
- * The command's shell then replaces this one (`exec`): it is the group leader,
- * with default signal handling, `/dev/null` on standard input and no extra
- * descriptor.
- */
-const WATCHED = [
-  "exec 3<&0 </dev/null",
-  // Ignored before the fork, so no signal can reach the watchdog ahead of its own `trap`.
-  "trap '' TERM HUP INT",
-  "( read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 &",
-  "trap - TERM HUP INT",
-  "exec 3<&-",
-  'exec /bin/sh -c "$1"',
-].join("\n");
 
 export interface BackgroundCommandInfo {
   id: string;
@@ -120,6 +98,8 @@ interface Entry {
   id: string;
   command: string;
   child: ChildProcess;
+  /** The pipe that holds the command's group to this process; see `spawnTied`. */
+  tie: Tie;
   startedAt: string;
   endedAt?: string;
   exitCode?: number;
@@ -185,7 +165,7 @@ export function createBackgroundCommands(options: BackgroundCommandsOptions = {}
 
   /** Closing the pipe is what tells the watchdog to SIGKILL the group. */
   const sweep = (entry: Entry): void => {
-    entry.child.stdin?.destroy();
+    entry.tie.cut();
   };
 
   // A process that exits without `end` having run — an uncaught exception, a
@@ -246,17 +226,22 @@ export function createBackgroundCommands(options: BackgroundCommandsOptions = {}
 
     const id = `bg-${randomUUID().slice(0, 8)}`;
     const outputFiles = { stdout: join(request.outputDir, `${id}.stdout.log`), stderr: join(request.outputDir, `${id}.stderr.log`) };
-    const child = spawn("/bin/sh", ["-c", WATCHED, "vgent-background", request.command], {
+    // The watchdog outlasts a SIGTERM to the group, so the grace period before SIGKILL is guarded too; what the
+    // shell leaves in its group goes with it.
+    const { child, tie } = spawnTied("/bin/sh", ["-c", request.command], {
       cwd: request.cwd,
       env: { ...commandBaseEnv(), ...request.env },
-      detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+      kind: "background",
+      owner,
+      immune: true,
+      leftovers: "kill",
     });
     let settle!: () => void;
     const entry: Entry = {
       id,
       command: request.command,
       child,
+      tie,
       startedAt: new Date().toISOString(),
       outputFiles,
       gone: new Promise<void>((resolve) => {
@@ -280,7 +265,6 @@ export function createBackgroundCommands(options: BackgroundCommandsOptions = {}
       pipeline(source, capped(maxOutputBytes, limited), createWriteStream(path, { mode: 0o600 })).catch((error: unknown) => {
         if (!abandoned) failed(error);
       });
-    child.stdin!.on("error", () => {});
     // Both logs complete on disk, and then the note where the agent will look for it: at the end of the log it reads.
     const written = Promise.all([save(child.stdout!, outputFiles.stdout), save(child.stderr!, outputFiles.stderr)])
       .then(() => (entry.note == null ? undefined : appendFile(outputFiles.stderr, `\n${entry.note}\n`)))

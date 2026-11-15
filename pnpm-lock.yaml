@@ -153,6 +153,9 @@ importers:
       '@ai-sdk/mcp':
         specifier: 2.0.55
         version: 2.0.55(zod@4.6.7)
+      '@vgent/lifeline':
+        specifier: workspace:*
+        version: link:../lifeline
       '@vgent/providers':
         specifier: workspace:*
         version: link:../providers
@@ -186,6 +189,8 @@ importers:
       ai:
         specifier: 7.0.111
         version: 7.0.111(zod@4.6.7)
+
+  packages/lifeline: {}
 
   packages/providers:
     dependencies:
@@ -249,6 +254,9 @@ importers:
       '@ai-sdk/provider-utils':
         specifier: 5.0.45
         version: 5.0.45(zod@4.6.7)
+      '@vgent/lifeline':
+        specifier: workspace:*
+        version: link:../lifeline
 
   packages/server:
     dependencies:
@@ -297,6 +305,9 @@ importers:
       '@vgent/engines':
         specifier: workspace:*
         version: link:../engines
+      '@vgent/lifeline':
+        specifier: workspace:*
+        version: link:../lifeline
       '@vgent/providers':
         specifier: workspace:*
         version: link:../providers
@@ -321,6 +332,9 @@ importers:
       '@ai-sdk/provider-utils':
         specifier: 5.0.45
         version: 5.0.45(zod@4.6.7)
+      '@vgent/lifeline':
+        specifier: workspace:*
+        version: link:../lifeline
       ai:
         specifier: 7.0.111
         version: 7.0.111(zod@4.6.7)

@@ -35,6 +35,7 @@
     "@saymiao/remote-core": "file:../../vendor/saymiao-remote-core-0.1.0.tgz",
     "@vgent/engine": "workspace:*",
     "@vgent/engines": "workspace:*",
+    "@vgent/lifeline": "workspace:*",
     "@vgent/providers": "workspace:*",
     "@vgent/tools": "workspace:*",
     "ai": "7.0.111",

@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
+    { "path": "packages/lifeline" },
     { "path": "packages/sandbox-local" },
     { "path": "packages/tools" },
     { "path": "packages/providers" },

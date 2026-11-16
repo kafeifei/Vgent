@@ -20,6 +20,7 @@ import {
 import { prepareAttachments } from "../attachments.js";
 import { sinceCompaction } from "../compact.js";
 import { compactionChunk, isCompactionPart } from "../compaction.js";
+import { retryChunk, retryOf } from "../engine-retry.js";
 import { effectivePermission } from "../engines/capabilities.js";
 import type { EngineRunner } from "../engines/registry.js";
 import { BadRequestError, NotFoundError, TurnResumeFailedError, VgentServerError } from "../errors.js";
@@ -470,9 +471,26 @@ export function createTurnRunner(
       // that failed, which the agent reads and carries on from. Noting the
       // tool errors as they pass is what separates them.
       const toolErrors = new Set<unknown>();
+      // When the engine last produced anything: what 「已等待」 counts from once
+      // it reports that it is trying the model again.
+      let lastOutputAt = Date.now();
+      let retrying = false;
       const engineStream = result.stream.pipeThrough(
         new TransformStream<TextStreamPart<ToolSet>, TextStreamPart<ToolSet>>({
           transform(part, controller) {
+            const retry = retryOf(part);
+            if (retry != null) {
+              retrying = true;
+              run.hub.publish(retryChunk({ ...retry, since: new Date(lastOutputAt).toISOString() }));
+              return;
+            }
+            if (part.type !== "raw") {
+              lastOutputAt = Date.now();
+              if (retrying) {
+                retrying = false;
+                run.hub.publish(retryChunk(null));
+              }
+            }
             runRecord.lastEvent = part.type;
             if (part.type === "finish") finishReason = part.finishReason;
             if (part.type === "finish-step") {

@@ -4,6 +4,7 @@ import { ArrowDownIcon } from "lucide-react";
 import type { ApiClient } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import type { EngineRetry } from "@/lib/engineRetry";
 import type { ThreadSummary } from "@/lib/types";
 import { RestoredBar } from "./RestoredBar";
 import { Turn, type TurnActions } from "./Turn";
@@ -41,6 +42,7 @@ export function WorkLog({
   allowlist,
   client,
   errorAction,
+  retry,
 }: {
   messages: UIMessage[];
   thread: ThreadSummary;
@@ -52,6 +54,8 @@ export function WorkLog({
   client: Pick<ApiClient, "getSetupLog">;
   /** What the error box offers to do about it — signing in, when an account is what is missing. */
   errorAction?: ReactNode;
+  /** The engine is asking the model again (`engineRetry.ts`); shown at the live edge. */
+  retry?: EngineRetry;
 }) {
   // Both keep what a frame did not change as the objects they were: a streaming
   // turn hands every finished turn the props it already had, and `Turn` is memoised.
@@ -140,6 +144,7 @@ export function WorkLog({
                 preparing={preparing && index === turns.length - 1}
                 isLast={index === turns.length - 1}
                 live={live && index === turns.length - 1}
+                {...(retry != null && live && index === turns.length - 1 ? { retry } : {})}
                 dimmed={restoredIndex >= 0 && index >= restoredIndex}
                 actions={actions}
                 allowlist={allowlist}

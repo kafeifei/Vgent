@@ -60,7 +60,7 @@ function spent(ms: number): string | undefined {
 }
 
 /** The clock of a phase still running, from 0s up. */
-function ticking(ms: number): string {
+export function ticking(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
@@ -76,7 +76,7 @@ function durationOf(phase: Phase, now: number): string | undefined {
 }
 
 /** `Date.now()`, ticking once a second while `live`. */
-function useNow(live: boolean): number {
+export function useNow(live: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return;

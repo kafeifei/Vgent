@@ -13,7 +13,7 @@ patchedDependencies:
     hash: e9dab080bbdafe6db4b2831a284031a00534924186011abe94eb1efe02915691
     path: patches/@ai-sdk__harness-claude-code@1.0.188.patch
   '@ai-sdk/harness-opencode@1.0.187':
-    hash: 4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c
+    hash: fc9519f7e5821525072c209f8c977e073e7e067c48861512883e801f5ded8b27
     path: patches/@ai-sdk__harness-opencode@1.0.187.patch
   '@ai-sdk/harness@1.0.184':
     hash: 45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a
@@ -179,7 +179,7 @@ importers:
         version: 1.0.188(patch_hash=e9dab080bbdafe6db4b2831a284031a00534924186011abe94eb1efe02915691)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
       '@ai-sdk/harness-opencode':
         specifier: 1.0.187
-        version: 1.0.187(patch_hash=4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
+        version: 1.0.187(patch_hash=fc9519f7e5821525072c209f8c977e073e7e067c48861512883e801f5ded8b27)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
       '@vgent/engine':
         specifier: workspace:*
         version: link:../engine
@@ -4175,7 +4175,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@ai-sdk/harness-opencode@1.0.187(patch_hash=4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
+  '@ai-sdk/harness-opencode@1.0.187(patch_hash=fc9519f7e5821525072c209f8c977e073e7e067c48861512883e801f5ded8b27)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/harness': 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@ai-sdk/provider': 4.0.38

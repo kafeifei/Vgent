@@ -1,5 +1,5 @@
 diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
-index cb401b06d0593e9b21f2dc9f18358752415ca113..549cc70a61708efbd8640f9d48fe717b454e3122 100644
+index cb401b06d0593e9b21f2dc9f18358752415ca113..26da1e8829f9be8d36dba34a3c012cf1985e2522 100644
 --- a/dist/bridge/index.mjs
 +++ b/dist/bridge/index.mjs
 @@ -1094,9 +1094,10 @@ function mapUsage(tokens) {
@@ -33,14 +33,42 @@ index cb401b06d0593e9b21f2dc9f18358752415ca113..549cc70a61708efbd8640f9d48fe717b
  };
  const BUILTIN_TOOL_PERMISSION = {
  	askUserQuestions: "question",
-@@ -3580,4 +3583,3 @@ function emitFatal(message) {
+@@ -2675,6 +2678,13 @@ async function runPrompt({ client, sessionId, start, turn, emit }) {
+ 			else if (status === "retry") {
+ 				sawBusy = true;
+ 				turn.emitWarning({ message: legacyRetryStatusMessage(event) });
++				emit({
++					type: "raw",
++					rawValue: {
++						type: "vgent-retry",
++						status: event.properties?.status
++					}
++				});
+ 			} else if (sawBusy && status === "idle") {
+ 				sawBusy = false;
+ 				if (!submittingUserMessage && turn.experimental_userMessages.pendingCount === 0 && (start.responseFormat?.type !== "json" || sawStructuredOutput)) {
+@@ -2807,6 +2817,13 @@ async function runCompaction({ client, sessionId, start, turn, emit }) {
+ 			else if (status === "retry") {
+ 				sawBusy = true;
+ 				turn.emitWarning({ message: legacyRetryStatusMessage(event) });
++				emit({
++					type: "raw",
++					rawValue: {
++						type: "vgent-retry",
++						status: event.properties?.status
++					}
++				});
+ 			} else if (sawBusy && status === "idle") {
+ 				compactionSettled.resolve();
+ 				return true;
+@@ -3580,4 +3597,3 @@ function emitFatal(message) {
  //#endregion
  export {};
  
 -//# sourceMappingURL=index.mjs.map
 \ No newline at end of file
 diff --git a/src/bridge/index.ts b/src/bridge/index.ts
-index 6c53814f1c552f6ad14af6517ee7ab7f1229db36..b2ee79d574ae070825070f574987c6f8b7bc650b 100644
+index 6c53814f1c552f6ad14af6517ee7ab7f1229db36..6b4882749831d340fc644319d76ebede2aaa02f8 100644
 --- a/src/bridge/index.ts
 +++ b/src/bridge/index.ts
 @@ -116,6 +116,9 @@ const OPENCODE_TO_WIRE: Readonly<Record<string, string>> = {
@@ -53,6 +81,30 @@ index 6c53814f1c552f6ad14af6517ee7ab7f1229db36..b2ee79d574ae070825070f574987c6f8
  };
  
  type OpenCodePermissionName =
+@@ -905,6 +908,11 @@ async function runPrompt({
+       } else if (status === 'retry') {
+         sawBusy = true;
+         turn.emitWarning({ message: legacyRetryStatusMessage(event) });
++        // vgent: the host shows the retry instead of leaving it in the log.
++        emit({
++          type: 'raw',
++          rawValue: { type: 'vgent-retry', status: event.properties?.status },
++        });
+       } else if (sawBusy && status === 'idle') {
+         sawBusy = false;
+         if (
+@@ -1080,6 +1088,11 @@ async function runCompaction({
+       } else if (status === 'retry') {
+         sawBusy = true;
+         turn.emitWarning({ message: legacyRetryStatusMessage(event) });
++        // vgent: the host shows the retry instead of leaving it in the log.
++        emit({
++          type: 'raw',
++          rawValue: { type: 'vgent-retry', status: event.properties?.status },
++        });
+       } else if (sawBusy && status === 'idle') {
+         compactionSettled.resolve();
+         return true;
 diff --git a/src/bridge/opencode-usage.ts b/src/bridge/opencode-usage.ts
 index 5c3d1c682500fe85fb6becef9ca782ee77c66b4c..7b7a27ef4936ead8a5757e6b30260a96cbff0a19 100644
 --- a/src/bridge/opencode-usage.ts

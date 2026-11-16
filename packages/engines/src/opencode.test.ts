@@ -24,4 +24,11 @@ describe("OpenCode bridge patch", () => {
     expect(bridge).toContain("emitApprovalRequest");
     expect(bridge).not.toContain("heldPermissions");
   });
+
+  it("reports a retry to the host as well as to the log (patches/@ai-sdk__harness-opencode)", async () => {
+    const recipe = await harnessBootstrapRecipe("opencode");
+    const bridge = recipe?.files.find((file) => file.path.endsWith("/bridge.mjs"))?.content ?? "";
+    // Once in a prompt turn and once in a compaction.
+    expect(bridge.split('type: "vgent-retry"').length - 1).toBe(2);
+  });
 });

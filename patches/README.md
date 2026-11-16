@@ -43,3 +43,13 @@ Both steps and totals carry `raw.vgentInputTokensIncludeCache` so the server can
 Validation: `engines/opencode-usage.test.ts` executes the actual bootstrap bundle's usage modules, then the SDK and server conversions (high/low/zero cache hits, cache writes, reasoning, sums and session differences). `server/message-usage.test.ts`, `store/store.test.ts`, and `web/features/composer/contextUsage.test.ts` cover legacy continuations, mixed/forked history, repeated persistence, context percentage and pricing using the observed 354 fresh / 114944 cached task. The read smoke also asserts the real runtime's input buckets sum to its total.
 
 Upstream-worthy: the input mapping. On an adapter upgrade, recheck its mapping and the compatibility marker together; do not remove the legacy reader while affected task files can still exist.
+
+# OpenCode retry status
+
+The same pinned `harness-opencode 1.0.187` patch, bridge only (`src/bridge/index.ts` + `dist/bridge/index.mjs`): when OpenCode reports `session.status` `retry`, the bridge still writes its warning to stderr and now also emits a `raw` event `{ type: "vgent-retry", status }` carrying OpenCode's own status (`attempt`, `message`, `next`), in a prompt turn and in a compaction. Upstream's `emitWarning` is diagnostic-only, so the host had no way to know the engine was retrying and the page said 「思考中…」 for as long as it kept trying.
+
+`server/src/engine-retry.ts` reads the event; `runs/turn.ts` takes it out of the engine stream and publishes a transient `data-retry` part, and takes it back when the engine produces anything again.
+
+Validation: `engines/opencode.test.ts` checks that the bootstrap's bridge emits the event in both places; `server/src/engine-retry.test.ts` and the retry case in `runs.test.ts` cover the parsing, the transient part and the record staying clean; `web/src/lib/threadChats.test.ts` runs the part through the real `Chat`.
+
+Upstream-worthy: a retry is something a host wants to show. Drop the hunks once the adapter surfaces it as a stream part of its own.

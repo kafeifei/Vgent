@@ -805,6 +805,54 @@ describe("rawErrorText", () => {
 });
 
 describe("run lifecycle", () => {
+  it("tells the page the engine is retrying, takes it back when the model answers, and keeps it out of the record", async () => {
+    const dir = await tempDir();
+    const factory: EngineFactoryOverride = {
+      async create() {
+        return {
+          hasUnfinishedTurn: () => false,
+          async finish() {},
+          async destroy() {},
+          async stream() {
+            return {
+              stream: toStream([
+                { type: "start" },
+                { type: "raw", rawValue: { type: "vgent-retry", status: { type: "retry", attempt: 1, message: "<none>", next: 0 } } },
+                { type: "raw", rawValue: { type: "vgent-retry", status: { type: "retry", attempt: 2, message: "getaddrinfo ENOTFOUND llm.example.org" } } },
+                // Not about retries, and not output either: it neither shows nor clears anything.
+                { type: "raw", rawValue: { type: "something-else" } },
+                { type: "text-start", id: "t1" },
+                { type: "text-delta", id: "t1", text: "好了" },
+                { type: "text-end", id: "t1" },
+              ]),
+            };
+          },
+        } satisfies EngineRunner;
+      },
+    };
+    const app = makeApp(dir, factory);
+    const thread = await setupThread(app, dir);
+
+    const chunks = (await readSse(await postJson(app, `/api/chat/${thread.id}`, { messages: [userMessage("u1", "继续")] }))) as {
+      type: string;
+      transient?: boolean;
+      data?: { attempt: number; reason?: string; since: string } | null;
+    }[];
+    const retries = chunks.filter((chunk) => chunk.type === "data-retry");
+    expect(retries.map((chunk) => chunk.transient)).toEqual([true, true, true]);
+    expect(retries[0]!.data).toMatchObject({ attempt: 1 });
+    expect(retries[0]!.data).not.toHaveProperty("reason");
+    expect(Number.isNaN(Date.parse(retries[0]!.data!.since))).toBe(false);
+    expect(retries[1]!.data).toMatchObject({ attempt: 2, reason: "getaddrinfo ENOTFOUND llm.example.org" });
+    // Taken back before the first thing the model said.
+    expect(retries[2]!.data).toBeNull();
+    expect(chunks.indexOf(retries[2]!)).toBeLessThan(chunks.findIndex((chunk) => chunk.type === "text-start"));
+
+    const record = await waitForStatus(app, thread.id, "idle");
+    expect(JSON.stringify(record.messages)).toContain("好了");
+    expect(JSON.stringify(record.messages)).not.toContain("data-retry");
+  });
+
   it("ends the thread in `error` when the engine stream carries an error part", async () => {
     const dir = await tempDir();
     const factory: EngineFactoryOverride = {

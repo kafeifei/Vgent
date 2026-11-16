@@ -153,6 +153,7 @@ export {
   InstanceLockedError,
 } from "./instance-lock.js";
 export { DEFAULT_DATA_DIR, resolveDataDir } from "./paths.js";
+export { RETRY_PART_TYPE, type EngineRetry } from "./engine-retry.js";
 export {
   countUncommitted,
   createWorktree,

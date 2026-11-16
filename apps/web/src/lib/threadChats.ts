@@ -4,6 +4,7 @@ import { ApiError, TURN_START_CANCELLED, api, authHeaders, reportUnauthorized } 
 import { shouldSendAutomatically } from "./autoSend";
 import { chatRequestBody, stillOpen } from "./chatRequest";
 import { replayAtOnce } from "./replayAtOnce";
+import { bindRetryBoard, createRetryBoard, readRetry, RETRY_PART_TYPE } from "./engineRetry";
 import type { ChatRequestBody, ThreadRecord, ThreadStatus, ThreadSummary, TurnAnswers } from "./types";
 import { LIVE_STATUSES } from "./types";
 
@@ -352,6 +353,7 @@ export class ThreadChats {
       // the last assistant message the server sends that message's chunks
       // first (`resume-prelude.ts`), so nothing here depends on the copy held.
     );
+    const retries = createRetryBoard();
     const chat = new Chat<UIMessage>({
       id: threadId,
       messages: [],
@@ -361,7 +363,12 @@ export class ThreadChats {
       // approval answered in the UI would never be posted back. A chat cut off
       // mid-turn still ends its request, and must not post its partial state.
       sendAutomaticallyWhen: (options) => !this.detached.has(threadId) && this.answeredHere.has(threadId) && shouldSendAutomatically(options),
+      // 重试 is said on the stream only; the last word on it wins, and `null` takes it back.
+      onData: (part) => {
+        if (part.type === RETRY_PART_TYPE) retries.set(readRetry(part.data));
+      },
       onError: (error) => {
+        retries.set(undefined);
         if (generation !== this.generation) return;
         if (error instanceof UndeliveredAnswers) {
           this.takeBack(threadId, error);
@@ -378,10 +385,13 @@ export class ThreadChats {
       // A stream that ran to its end leaves the chat holding what the server
       // wrote: the state to go back to if the next answer does not get through.
       onFinish: ({ messages, isAbort, isDisconnect, isError }) => {
+        // However the stream ended, the engine is no longer waiting on anything it told this page about.
+        retries.set(undefined);
         if (generation !== this.generation || isAbort || isDisconnect || isError) return;
         if (this.chats.get(threadId)?.messages === messages) this.settled.set(threadId, messages);
       },
     });
+    bindRetryBoard(chat, retries);
     // Every way an answer gets into the chat goes through these two — `useChat`
     // hands out the instance's own — so this is where 「answered on this page」
     // is known (see `answeredHere`).

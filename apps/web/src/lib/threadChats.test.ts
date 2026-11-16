@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UIMessage } from "ai";
 import { isTurnStartCancelled } from "./api";
 import { ThreadChats, transportErrorText } from "./threadChats";
+import { retryBoardOf } from "./engineRetry";
 import type { ThreadRecord, ThreadStatus, ThreadSummary } from "./types";
 
 const THREAD_ID = "t1";
@@ -284,6 +285,43 @@ describe("ThreadChats send", () => {
     expect(chat.messages).toHaveLength(2);
     expect(errors).toHaveLength(0);
     close?.();
+  });
+
+  it("keeps the engine's retry beside the chat while the stream says so, and drops it with the stream", async () => {
+    const encoder = new TextEncoder();
+    let push: ((chunk: unknown) => void) | undefined;
+    let close: (() => void) | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        push = (chunk) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+        close = () => controller.close();
+      },
+    });
+    chatServer(() => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+
+    const chat = chats.get(THREAD_ID);
+    await chats.whenReady(THREAD_ID);
+    const board = retryBoardOf(chat);
+    // Only the task on screen holds its stream open.
+    chats.focus(THREAD_ID);
+    await chats.send(THREAD_ID, "继续");
+
+    const since = "2026-01-01T00:00:00.000Z";
+    push?.({ type: "start" });
+    push?.({ type: "data-retry", data: { attempt: 2, reason: "SSE read timed out", since }, transient: true });
+    await vi.waitFor(() => expect(board.get()).toEqual({ attempt: 2, reason: "SSE read timed out", since }));
+    // Not something the turn said: no message holds it.
+    expect(JSON.stringify(chat.messages)).not.toContain("data-retry");
+
+    // The server takes it back when the model answers.
+    push?.({ type: "data-retry", data: null, transient: true });
+    await vi.waitFor(() => expect(board.get()).toBeUndefined());
+
+    // A stream that ends while the engine was still trying takes it along.
+    push?.({ type: "data-retry", data: { attempt: 3, since }, transient: true });
+    await vi.waitFor(() => expect(board.get()?.attempt).toBe(3));
+    close?.();
+    await vi.waitFor(() => expect(board.get()).toBeUndefined());
   });
 
   it("rejects when the connection itself fails", async () => {

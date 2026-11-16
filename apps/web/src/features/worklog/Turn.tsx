@@ -10,6 +10,8 @@ import { ApprovalCard } from "./ApprovalCard";
 import { QuestionCard } from "./QuestionCard";
 import { Spinner, ToolRow } from "./ToolRow";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import type { EngineRetry } from "@/lib/engineRetry";
+import { RetryNotice } from "./RetryNotice";
 import { TurnOutputs } from "./TurnOutputs";
 import { createSectionFolder, processItemsOf, splitReply, stepCount, thoughtText, type ProcessItem, type ProcessSection, type RowBlock } from "./activity";
 import { exploreCounts, exploreLabel } from "./explore";
@@ -107,6 +109,7 @@ export const Turn = memo(function Turn({
   drawings,
   afterUser,
   preparing = false,
+  retry,
 }: {
   turn: TurnModel;
   isLast: boolean;
@@ -121,6 +124,8 @@ export const Turn = memo(function Turn({
   afterUser?: ReactNode;
   /** The worktree is still being made ready: its rows are what is live, so there is no 「思考中…」 yet. */
   preparing?: boolean;
+  /** The engine is asking the model again; only the live turn is told. */
+  retry?: EngineRetry;
 }) {
   const { ref, pinned } = usePinned(isLast);
   const [foldSections] = useState(createSectionFolder);
@@ -228,7 +233,8 @@ export const Turn = memo(function Turn({
         </div>
       ))}
       {/* Until the first block lands there is nothing else on screen to say the turn is alive. */}
-      {!compactRequest && !settled && !preparing && turn.blocks.length === 0 && (
+      {!settled && retry != null && <RetryNotice retry={retry} />}
+      {!compactRequest && !settled && !preparing && retry == null && turn.blocks.length === 0 && (
         <div className="px-chat-inset text-fg-muted">
           <Shimmer>思考中…</Shimmer>
         </div>

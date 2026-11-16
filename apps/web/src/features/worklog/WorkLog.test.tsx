@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { UIMessage } from "ai";
+import type { EngineRetry } from "@/lib/engineRetry";
 import type { ThreadSummary } from "@/lib/types";
 import { WorkLog } from "./WorkLog";
 
@@ -17,10 +18,11 @@ const base: ThreadSummary = {
   pendingApprovals: 0,
 };
 
-const htmlOf = (thread: ThreadSummary, messages: UIMessage[] = [], live = false) => renderToStaticMarkup(createElement(WorkLog, {
+const htmlOf = (thread: ThreadSummary, messages: UIMessage[] = [], live = false, retry?: EngineRetry) => renderToStaticMarkup(createElement(WorkLog, {
   thread,
   messages,
   live,
+  ...(retry != null ? { retry } : {}),
   error: undefined,
   actions: {
     respondToApproval: () => {}, alwaysAllow: () => {}, answerQuestions: () => {},
@@ -83,5 +85,31 @@ describe("worktree preparation in the chat log", () => {
     expect(html).toContain("创建 worktree 失败");
     expect(html).toContain("缺少提交");
     expect(html).not.toContain("还没有内容");
+  });
+});
+
+describe("an engine that is asking the model again", () => {
+  const first: UIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "继续" }] }];
+  const since = new Date(Date.now() - 125_000).toISOString();
+
+  it("says which try, how long, and why, in place of 「思考中…」", () => {
+    const html = htmlOf({ ...base, status: "running" }, first, true, { attempt: 3, reason: "getaddrinfo ENOTFOUND llm.example.org", since });
+    expect(html).toContain("请求模型失败，正在重试（第 3 次）");
+    expect(html).toMatch(/已等待 2m \d+s/);
+    expect(html).toContain("getaddrinfo ENOTFOUND llm.example.org");
+    expect(html).not.toContain("思考中");
+  });
+
+  it("says so when the engine gave no reason, and keeps what the turn already did", () => {
+    const working: UIMessage[] = [...first, { id: "a1", role: "assistant", parts: [{ type: "text", text: "先看一下目录。" }] }];
+    const html = htmlOf({ ...base, status: "running" }, working, true, { attempt: 1, since });
+    expect(html).toContain("先看一下目录。");
+    expect(html).toContain("正在重试（第 1 次）");
+    expect(html).toContain("引擎没有给出原因");
+  });
+
+  it("is not shown once the turn is over", () => {
+    const html = htmlOf(base, first, false, { attempt: 1, since });
+    expect(html).not.toContain("正在重试");
   });
 });

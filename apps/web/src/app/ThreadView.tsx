@@ -21,6 +21,7 @@ import type { TurnActions } from "@/features/worklog/Turn";
 import { describeTool } from "@/features/worklog/toolMeta";
 import type { ApiClient } from "@/lib/api";
 import { useDraft } from "@/lib/drafts";
+import { useEngineRetry } from "@/lib/engineRetry";
 import { previewKindOf } from "@/lib/preview";
 import { useStableMessages } from "@/lib/stableMessages";
 import { CHAT_THROTTLE_MS, transportErrorText } from "@/lib/threadChats";
@@ -150,6 +151,7 @@ function ThreadChatView({
   // From here down a message or a part that did not change is the object it was, which is what
   // the log, the queue and the ring below go by to leave alone what the frame did not touch.
   const messages = useStableMessages(streamed);
+  const retry = useEngineRetry(chat);
 
   const live = isLiveThread(thread) || status === "streaming" || status === "submitted";
   const compacting = isCompacting(thread);
@@ -348,6 +350,7 @@ function ThreadChatView({
           live={live}
           error={shownError}
           {...(errorAction != null ? { errorAction } : {})}
+          {...(retry != null ? { retry } : {})}
           actions={turnActions}
           allowlist={allowlist ?? NO_ALLOWLIST}
           client={client}

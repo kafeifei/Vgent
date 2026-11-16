@@ -453,6 +453,8 @@ describe("managed first installation", () => {
     const recipe = await harnessBootstrapRecipe("opencode");
     if (recipe == null) throw new Error("Missing OpenCode recipe");
     let installs = 0;
+    // What the CLI reports is whatever version the adapter's recipe pins.
+    let version = "";
     let fail = false;
     let release: (() => void) | undefined;
     let hold: Promise<void> | undefined;
@@ -468,16 +470,17 @@ describe("managed first installation", () => {
           await hold;
           if (fail) throw new Error("Download interrupted");
           const project = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as { dependencies: Record<string, string> };
+          version = project.dependencies["opencode-ai"]!;
           for (const name of ["opencode-ai", "@opencode-ai/sdk"]) {
             await mkdir(join(cwd, "node_modules", name), { recursive: true });
             await writeFile(join(cwd, "node_modules", name, "package.json"), JSON.stringify({ version: project.dependencies[name] }));
           }
           return "";
         }
-        return "1.18.31\n";
+        return `${version}\n`;
       },
     });
-    return { runtime, root, recipe, count: () => installs, fail: (value: boolean) => { fail = value; }, hold: () => { hold = new Promise(resolve => { release = resolve; }); }, release: () => release?.() };
+    return { runtime, root, recipe, version: () => version, count: () => installs, fail: (value: boolean) => { fail = value; }, hold: () => { hold = new Promise(resolve => { release = resolve; }); }, release: () => release?.() };
   }
 
   it("deduplicates manual and task installs and publishes the official bootstrap marker", async () => {
@@ -487,7 +490,7 @@ describe("managed first installation", () => {
     const second = f.runtime.install("opencode");
     expect(first).toBe(second);
     f.release();
-    expect((await first).installed).toBe("1.18.31");
+    expect((await first).installed).toBe(f.version());
     const directory = join(f.root, f.recipe.bootstrapDir);
     expect(await readFile(join(directory, `.bootstrap-${bootstrapIdentity(f.recipe)}.ok`), "utf8")).toBe("ok\n");
     await f.runtime.install("opencode");
@@ -506,7 +509,7 @@ describe("managed first installation", () => {
     const { readdir } = await import("node:fs/promises");
     expect((await readdir(f.root)).filter(name => name.startsWith(".vgent-install-"))).toEqual([]);
     f.fail(false);
-    expect((await f.runtime.install("opencode")).installed).toBe("1.18.31");
+    expect((await f.runtime.install("opencode")).installed).toBe(f.version());
     expect((await f.runtime.status()).find(entry => entry.engine === "opencode")!.lastError).toBeUndefined();
   });
 
@@ -518,6 +521,6 @@ describe("managed first installation", () => {
     await f.runtime.recover();
     expect(await stat(stage).catch(() => undefined)).toBeUndefined();
     expect((await f.runtime.status()).find(entry => entry.engine === "opencode")!.lastError).toContain("中断");
-    expect((await f.runtime.install("opencode")).installed).toBe("1.18.31");
+    expect((await f.runtime.install("opencode")).installed).toBe(f.version());
   });
 });

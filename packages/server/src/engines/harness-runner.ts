@@ -8,7 +8,6 @@ import type { HarnessAgentContinueTurnState, HarnessAgentResumeSessionState } fr
 import { isAllowlisted } from "@vgent/engine/allowlist";
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 import { randomUUID } from "node:crypto";
-import { stripDeniedApprovalResults } from "./harness-messages.js";
 import type { EngineContext, EngineRunner } from "./registry.js";
 
 /** The shared session surface of the Claude Code and OpenCode adapters. */
@@ -121,15 +120,14 @@ export function createHarnessRunner(options: {
   return {
     hasUnfinishedTurn: () => engine.session.hasUnfinishedTurn(),
     async stream({ messages, abortSignal }) {
-      const harnessMessages = stripDeniedApprovalResults(messages);
       const result = pendingContinuation
         ? await engine.harnessAgent.continueStream({
             session: engine.session,
-            toolApprovalContinuations: collectHarnessAgentToolApprovalContinuations({ messages: harnessMessages }),
-            toolResultContinuations: collectHarnessAgentToolResultContinuations({ messages: harnessMessages }),
+            toolApprovalContinuations: collectHarnessAgentToolApprovalContinuations({ messages }),
+            toolResultContinuations: collectHarnessAgentToolResultContinuations({ messages }),
             abortSignal,
           })
-        : await engine.harnessAgent.stream({ session: engine.session, messages: harnessMessages, abortSignal, options: undefined });
+        : await engine.harnessAgent.stream({ session: engine.session, messages, abortSignal, options: undefined });
       pendingContinuation = false;
       const stream = answerAllowlisted(result.stream as ReadableStream<Part>, {
         allowlist: async () => (await ctx.currentAllowlist?.()) ?? ctx.alwaysAllow ?? [],

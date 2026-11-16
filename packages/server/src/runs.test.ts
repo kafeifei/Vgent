@@ -6,7 +6,6 @@ import { isToolUIPart, simulateReadableStream, type LanguageModel, type ModelMes
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp, type VgentApp } from "./app.js";
-import { stripDeniedApprovalResults } from "./engines/harness-messages.js";
 import { createEngineRegistry, type EngineContext, type EngineFactoryOverride, type EngineRunner } from "./engines/registry.js";
 import { createVgentEngineFactory } from "./engines/vgent.js";
 import { TurnResumeFailedError } from "./errors.js";
@@ -226,10 +225,9 @@ function createApprovalEngine(options: { suspend?: "ok" | "fail" } = {}) {
         hasUnfinishedTurn: () => unfinished,
         async stream({ messages }) {
           streams.push(messages);
-          // The real harness runner sanitizes the history before the harness
-          // collects continuations from it; mirroring that here is what makes
-          // a denied approval visible to this fake at all.
-          const collected = collectHarnessAgentToolApprovalContinuations({ messages: stripDeniedApprovalResults(messages) });
+          // As the real harness runner does: the harness reads a denied
+          // approval out of the history as a continuation.
+          const collected = collectHarnessAgentToolApprovalContinuations({ messages });
           continuations.push(collected);
           const last = messages.at(-1);
           if (last?.role === "tool") {
@@ -341,7 +339,8 @@ describe("approval parking", () => {
    * reached the run manager fine, but `convertToModelMessages` pairs it with a
    * synthetic `execution-denied` result that made the harness skip the approval
    * response — so nothing ever answered the runtime and the stream never ended.
-   * See `stripDeniedApprovalResults`.
+   * `@ai-sdk/harness` reads the denial itself since 1.0.184; the workaround
+   * that stripped the result (`stripDeniedApprovalResults`) is gone.
    */
   it("ends the turn on its own when the approval is denied", async () => {
     const dir = await tempDir();
@@ -1553,8 +1552,7 @@ describe("vgent engine", () => {
   /**
    * The self-built engine's deny path. It runs the AI SDK loop in this process,
    * so the denial travels the other way round from the harness engines': the
-   * synthetic `execution-denied` result in the history *is* what the model sees,
-   * which is why `stripDeniedApprovalResults` must stay off this engine.
+   * synthetic `execution-denied` result in the history *is* what the model sees.
    */
   it("leaves the file alone and finishes the turn when the write approval is denied", async () => {
     const dataDir = await tempDir();

@@ -5,7 +5,8 @@ import { renameSync } from "node:fs";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { DEFAULT_CLAUDE_CODE_DATA_DIR, DEFAULT_OPENCODE_DATA_DIR } from "@vgent/engines";
+import { harnessStateDirectoryPath } from "@ai-sdk/harness";
+import { DEFAULT_CLAUDE_CODE_DATA_DIR, DEFAULT_OPENCODE_DATA_DIR, HARNESS_STATE_DIR } from "@vgent/engines";
 import { ConflictError, VgentServerError } from "./errors.js";
 import { writeJsonAtomic } from "./store/atomic-file.js";
 import type { Logger } from "./types.js";
@@ -19,7 +20,9 @@ import { silentLogger } from "./types.js";
  * (`@ai-sdk/harness-claude-code` / `-opencode`, shipped inside this app), the
  * vendor's SDK it drives (`@anthropic-ai/claude-agent-sdk` / `@opencode-ai/sdk`)
  * and the vendor's CLI. The adapter installs the last two into
- * `<harness dir>/.harness-bootstrap/<id>/` from a lockfile it carries, and it
+ * `~/.ai-sdk-harness/.harness-bootstrap/<id>/` — the harness's own state
+ * directory (`HARNESS_STATE_DIR`), shared by every application on the machine
+ * that runs a harness adapter — from a lockfile it carries, and it
  * pins them hard: adapter releases keep shipping the same pair for weeks while
  * the vendors release almost daily. Upgrading the adapter therefore does not
  * bring a newer CLI; the pair has to be moved forward in that directory.
@@ -42,8 +45,10 @@ import { silentLogger } from "./types.js";
  * swap — which leaves the top-level links gone. The intent is written down before the live tree is touched
  * (`upgrading`), and whoever next finds that note with its writer dead restores
  * the previous tree (`recover`, run at start-up and before every
- * other operation). Everything that happens is appended to
- * `<harness dir>/.vgent-runtime.log`, pnpm's own output included on a failure:
+ * other operation). What Vgent itself keeps about a runtime — the state file,
+ * staging directories, this log — stays out of the shared directory, in the
+ * engine's own `~/.vgent/harness/<id>/`. Everything that happens is appended to
+ * `.vgent-runtime.log` there, pnpm's own output included on a failure:
  * the desktop shell keeps no server log, and this is the one place that has to
  * be readable after the fact.
  *
@@ -108,6 +113,9 @@ export function bootstrapIdentity(recipe: BootstrapRecipe): string {
     hash.update(value, "utf8");
     hash.update("\0");
   };
+  // Since 1.0.184 the state directory is part of the identity, spelled with a
+  // symbolic HOME.
+  push(harnessStateDirectoryPath({ sandboxHomeDir: "$HOME" }));
   push(recipe.harnessId);
   push(recipe.bootstrapDir);
   for (const file of [...recipe.files].sort((a, b) => a.path.localeCompare(b.path))) {
@@ -212,7 +220,7 @@ export interface HarnessRuntimeOptions {
   /** Test seams. */
   fetchJson?: FetchJson;
   run?: (command: string, args: readonly string[], cwd: string) => Promise<string>;
-  /** Overrides each engine's sandbox directory (tests, and nothing else). */
+  /** Overrides, per engine, both its sandbox directory and the harness state directory (tests, and nothing else). */
   dataDirs?: Partial<Record<HarnessEngineId, string>>;
   now?: () => Date;
   /**
@@ -293,7 +301,9 @@ export function createHarnessRuntime(options: HarnessRuntimeOptions): HarnessRun
 
   const specOf = (engine: string): RuntimeSpec | undefined => SPECS.find((entry) => entry.engine === engine);
   const dataDirOf = (spec: RuntimeSpec): string => options.dataDirs?.[spec.engine] ?? spec.dataDir;
-  const dirOf = (spec: RuntimeSpec): string => join(dataDirOf(spec), spec.bootstrapDir);
+  // The runtime itself is where the harness looks for it. A test's `dataDirs`
+  // stands in for both directories.
+  const dirOf = (spec: RuntimeSpec): string => join(options.dataDirs?.[spec.engine] ?? HARNESS_STATE_DIR, spec.bootstrapDir);
   const statePath = (spec: RuntimeSpec): string => join(dataDirOf(spec), ".vgent-runtime.json");
   const backupDir = (spec: RuntimeSpec): string => join(dirOf(spec), ".vgent-previous");
 

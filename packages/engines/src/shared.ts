@@ -2,7 +2,19 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdir, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { HarnessV1SandboxProvider } from "@ai-sdk/harness";
+import { homedir } from "node:os";
+import { harnessStateDirectoryPath, type HarnessV1SandboxProvider } from "@ai-sdk/harness";
+
+/**
+ * Where `@ai-sdk/harness` keeps what it generates for a sandbox: the engines'
+ * bridge bootstrap (`.harness-bootstrap/<engine>/`, the CLI and SDK included)
+ * and each session's bridge state (`.agent-runs/<session>/`). Since 1.0.184 it
+ * is a fixed directory under the sandbox's HOME — `~/.ai-sdk-harness` here,
+ * because the local sandbox keeps the user's real HOME — and not configurable.
+ * It is the SDK's directory, shared with any other application on this machine
+ * that runs a harness adapter.
+ */
+export const HARNESS_STATE_DIR = harnessStateDirectoryPath({ sandboxHomeDir: homedir() });
 
 /**
  * Directory holding a `pnpm` executable. Every harness adapter's bootstrap

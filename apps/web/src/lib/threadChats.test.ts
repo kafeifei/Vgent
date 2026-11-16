@@ -195,6 +195,8 @@ describe("ThreadChats streams only the task on screen", () => {
     const chat = chats.get(THREAD_ID);
     await chats.whenReady(THREAD_ID);
     await vi.waitFor(() => expect(streamCalls(calls)).toHaveLength(1));
+    // The chat is `ready` until the stream is really there, so wait for it.
+    await vi.waitFor(() => expect(chat.status).not.toBe("ready"));
 
     chats.focus(null);
     await vi.waitFor(() => expect(released).toHaveLength(1));
@@ -730,15 +732,29 @@ describe("ThreadChats and tasks waiting on the human", () => {
     await vi.waitFor(() => expect(remote.streamCalls("t1")).toBe(2));
   });
 
+  it("asks again when the task was left and reopened while the first request was still out", async () => {
+    const remote = world();
+    chats.observeThreads([summaryFor("t1", "awaiting-approval", at(10))]);
+    await remote.show("t1");
+    await vi.waitFor(() => expect(remote.streamCalls("t1")).toBe(1));
+    // No settling in between: the 204 has not come back yet.
+    chats.focus(null);
+    chats.focus("t1");
+    await vi.waitFor(() => expect(remote.streamCalls("t1")).toBe(2));
+  });
+
   it("still joins again after a stream that ran and then dropped, since that is not a 204", async () => {
     const remote = world();
     remote.serving.add("t1");
     chats.observeThreads([summaryFor("t1", "running", at(10))]);
     await remote.show("t1");
     await vi.waitFor(() => expect(remote.open()).toEqual(["t1"]));
+    // The chat is `ready` until the stream is really there, so wait for it.
+    await vi.waitFor(() => expect(chats.peek("t1")?.status).not.toBe("ready"));
 
     remote.end("t1");
     await vi.waitFor(() => expect(chats.peek("t1")?.status).toBe("ready"));
+    await settle();
     chats.observeThreads([summaryFor("t1", "running", at(10))]);
     await vi.waitFor(() => expect(remote.streamCalls("t1")).toBe(2));
   });

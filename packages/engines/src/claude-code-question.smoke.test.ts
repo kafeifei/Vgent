@@ -6,14 +6,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 import { createClaudeCodeEngine, type ClaudeCodeEngine } from "./claude-code.js";
+import { HARNESS_STATE_DIR } from "./shared.js";
 
 /**
  * Claude Code's AskUserQuestion, answered in time and answered after the
  * question expired, against the real runtime and the caller's own login.
  *
- * The question rides a PreToolUse hook whose timeout the patched bridge reads
- * from `HARNESS_QUESTION_TIMEOUT_SECONDS`; five seconds here stands in for the
- * default day. An expired question used to leave the continuation waiting
+ * The question rides a PreToolUse hook whose timeout is the adapter's
+ * `questionTimeoutMs`; five seconds here stands in for the default day. An expired question used to leave the continuation waiting
  * forever: the answer went into a bridge turn that had already ended. Off by
  * default like the other smoke tests.
  */
@@ -57,7 +57,7 @@ async function newEngine(label: string): Promise<{ engine: ClaudeCodeEngine; dat
     repoPath,
     permissionMode: "allow-reads",
     dataDir,
-    env: { HARNESS_QUESTION_TIMEOUT_SECONDS: String(QUESTION_TIMEOUT_SECONDS) },
+    questionTimeoutMs: QUESTION_TIMEOUT_SECONDS * 1000,
   });
   return { engine, dataDir };
 }
@@ -117,7 +117,7 @@ async function answerBlue(engine: ClaudeCodeEngine, asked: AskedQuestion): Promi
 
 async function readBridgeFile<T>(dataDir: string, sessionId: string, name: string): Promise<T | undefined> {
   try {
-    return JSON.parse(await readFile(join(dataDir, ".agent-runs", sessionId, "bridge", name), "utf8")) as T;
+    return JSON.parse(await readFile(join(HARNESS_STATE_DIR, ".agent-runs", sessionId, "bridge", name), "utf8")) as T;
   } catch {
     return undefined;
   }
@@ -131,7 +131,7 @@ async function bridgeState(dataDir: string, sessionId: string): Promise<string |
 /** What the bridge's current (or last) turn emitted: event types and text. */
 async function bridgeTurnSummary(dataDir: string, sessionId: string): Promise<string> {
   try {
-    const log = await readFile(join(dataDir, ".agent-runs", sessionId, "bridge", "event-log.ndjson"), "utf8");
+    const log = await readFile(join(HARNESS_STATE_DIR, ".agent-runs", sessionId, "bridge", "event-log.ndjson"), "utf8");
     const events = log.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; delta?: string });
     const text = events.map((event) => (event.type === "text-delta" ? (event.delta ?? "") : "")).join("");
     return `${events.map((event) => event.type).join(", ")} | text ${JSON.stringify(text)}`;

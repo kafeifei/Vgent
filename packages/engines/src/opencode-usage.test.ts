@@ -18,9 +18,9 @@ beforeAll(async () => {
   // Execute the actual bundled modules that the desktop bootstrap ships, with
   // no CLI, login or server startup. Assertions exercise behavior, not source text.
   const module = (name: string) => {
-    const start = source.indexOf(`// src/bridge/${name}.ts\n`);
+    const start = source.indexOf(`//#region src/bridge/${name}.ts\n`);
     if (start < 0) throw new Error(`Bridge module missing: ${name}`);
-    return source.slice(start, source.indexOf("\n// src/bridge/", start + 1));
+    return source.slice(start, source.indexOf("\n//#region ", start + 1));
   };
   bridge = runInNewContext(`${module("opencode-types")}\n${module("opencode-usage")}\n({ mapUsage, addUsage, subtractSessionTokens })`);
 });

@@ -3,11 +3,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runBridge, type BridgeTurn } from "@ai-sdk/harness/bridge";
+import { createBridgeAuthKeyPair, createBridgeWebSocketConnect } from "@ai-sdk/harness/utils";
 import * as claudeCodeAdapter from "@ai-sdk/harness-claude-code";
 import { describe, expect, it } from "vitest";
 
 /**
- * The patched bridge runtime (`patches/@ai-sdk__harness@1.0.121.patch`, bundled
+ * The patched bridge runtime (`patches/@ai-sdk__harness@1.0.184.patch`, bundled
  * the same way into the Claude Code bridge) must not let an expired question
  * swallow or mis-deliver a later answer. Drives the real `runBridge` over a
  * WebSocket with a scripted turn; no runtime, no login.
@@ -19,11 +20,12 @@ describe("bridge tool-result requests withdrawn by an abort signal", () => {
     const seen: string[] = [];
     const notices: unknown[] = [];
 
+    const keys = createBridgeAuthKeyPair();
     const bridge = await runBridge<{ type: "start" }>({
       bridgeType: "test",
       bridgeStateDir: await mkdtemp(join(tmpdir(), "vgent-bridge-test-")),
       port: 0,
-      token: "test-token",
+      publicKey: keys.publicKey,
       onExit: () => {},
       onStart: async (_start, turn: BridgeTurn) => {
         const expiry = new AbortController();
@@ -47,7 +49,15 @@ describe("bridge tool-result requests withdrawn by an abort signal", () => {
       },
     });
 
-    const socket = new WebSocket(`ws://127.0.0.1:${bridge.port}/?agent_bridge_token=test-token`);
+    // The adapter's own `ws`, and the harness's handshake: the bridge
+    // challenges the host's key and says hello before it takes a frame.
+    const adapterRequire = createRequire(createRequire(import.meta.url).resolve("@ai-sdk/harness-claude-code"));
+    const { WebSocket: BridgeSocket } = adapterRequire("ws") as { WebSocket: Parameters<typeof createBridgeWebSocketConnect>[0]["webSocketConstructor"] };
+    const socket = await createBridgeWebSocketConnect({
+      endpoint: { url: `ws://127.0.0.1:${bridge.port}` },
+      privateKey: keys.privateKey,
+      webSocketConstructor: BridgeSocket,
+    })({ abortSignal: new AbortController().signal, reason: "open" });
     const toolResult = (toolCallId: string, output: string) =>
       JSON.stringify({
         type: "tool-result",
@@ -63,10 +73,9 @@ describe("bridge tool-result requests withdrawn by an abort signal", () => {
       });
     try {
       await new Promise<void>((resolve, reject) => {
-        socket.addEventListener("error", () => reject(new Error("socket error")));
-        socket.addEventListener("message", (event) => {
-          const message = JSON.parse(String(event.data)) as { type: string; rawValue?: unknown };
-          if (message.type === "bridge-hello") socket.send(JSON.stringify({ type: "start" }));
+        socket.on("error", () => reject(new Error("socket error")));
+        socket.on("message", (data) => {
+          const message = JSON.parse(String(data)) as { type: string; rawValue?: unknown };
           if (message.type !== "raw") return;
           if (typeof message.rawValue === "object") notices.push(message.rawValue);
           if (message.rawValue === "q1 expired") {
@@ -78,6 +87,7 @@ describe("bridge tool-result requests withdrawn by an abort signal", () => {
             resolve();
           }
         });
+        socket.send(JSON.stringify({ type: "start" }));
       });
     } finally {
       socket.close();
@@ -94,7 +104,10 @@ describe("bridge tool-result requests withdrawn by an abort signal", () => {
     const bridge = await readFile(join(dirname(entry), "bridge", "index.mjs"), "utf8");
     expect(bridge).toContain("expiredToolCallIds.add(request.toolCallId)");
     expect(bridge).toContain('rawValue: { type: "vgent-tool-result-expired", toolCallId: msg.toolCallId }');
-    expect(bridge).toContain("timeout: resolveQuestionTimeoutSeconds(start.env)");
+    // The hook hands the CLI's signal to the request, so a timeout withdraws it.
+    expect(bridge).toContain("...signal != null ? { abortSignal: signal } : {}");
+    // Upstream's own setting carries the timeout; the engine sets it to a day.
+    expect(bridge).toContain("timeout: Math.ceil(start.questionTimeoutMs / 1e3)");
   });
 });
 
@@ -124,10 +137,12 @@ describe("Claude Code continuation of a turn the bridge already ended", () => {
     onClose(handler: (code: number, reason: string) => void) { this.closeHandlers.add(handler); }
     onReconnect() { return () => {}; }
     isClosed() { return this.closed; }
-    send(message: Record<string, unknown>) {
+    send(message: Record<string, unknown>, options?: { onSent?: () => void }) {
       if (this.closed) throw new Error(`SandboxChannel: cannot send ${String(message.type)} — channel is closed.`);
       this.sent.push(message);
+      options?.onSent?.();
     }
+    beginClose() {}
     emit(...messages: Array<Record<string, unknown>>) {
       for (const message of messages) {
         const set = this.listeners.get(message.type as string);
@@ -160,7 +175,8 @@ describe("Claude Code continuation of a turn the bridge already ended", () => {
   const session = (channel: ScriptedChannel, { attach = false, bridgeTurnOpen = false } = {}) =>
     createSession({
       sessionId: "thread", channel, proc: undefined, isResume: attach, continueOnFirstPrompt: false,
-      rerunContinue: false, bridgeTurnOpen, bridgePort: 1, bridgeToken: "token", permissionMode: "allow-all",
+      rerunContinue: false, bridgeTurnOpen, bridgePort: 1, bridgePrivateKey: "key", permissionMode: "allow-all",
+      finishListenerAttachment: undefined, getBridgeHello: () => undefined, turnStartTimeoutMs: 120_000, thinking: { type: "adaptive" },
       sandbox: { readTextFile: async () => null, writeTextFile: async () => {}, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
       sandboxHomeDir: "/tmp/home", supportsUserMessageResponses: () => false,
     });

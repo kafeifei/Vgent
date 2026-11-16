@@ -106,7 +106,11 @@ describe("shared harness runner", () => {
     expect(f.runtime.harnessAgent.continueStream).toHaveBeenCalledExactlyOnceWith({
       session: f.runtime.session, abortSignal,
       toolApprovalContinuations: [expect.objectContaining({ approvalId: "approval-1", approved })],
-      toolResultContinuations: [],
+      // A denial comes with the `execution-denied` result `convertToModelMessages`
+      // makes up for it. The harness is handed the history as it is — what its
+      // own `stream()` does — and matches results to calls that wait for one,
+      // so this one, for a built-in call that waited on an approval, is unused.
+      toolResultContinuations: approved ? [] : [expect.objectContaining({ toolCallId: "call-1", output: expect.objectContaining({ type: "execution-denied" }) })],
     });
     const prompt = [{ role: "user" as const, content: "next" }];
     await f.runner.stream({ messages: prompt, abortSignal });

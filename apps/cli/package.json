@@ -13,8 +13,8 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "ai": "7.0.111",
-    "@ai-sdk/tui": "1.0.112",
+    "ai": "7.0.173",
+    "@ai-sdk/tui": "1.0.174",
     "@vgent/engines": "workspace:*",
     "@vgent/engine": "workspace:*"
   }

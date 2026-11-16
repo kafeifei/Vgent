@@ -19,9 +19,9 @@ export interface ClaudeCodeEngineOptions {
   /** Repository the agent works in. Becomes the harness session working directory. */
   repoPath: string;
   /**
-   * Directory the sandbox runs in, holding the bridge bootstrap and run data.
-   * Defaults to `~/.vgent/harness/claude-code`. Never the user's repository:
-   * the adapter installs `.harness-bootstrap/` and `.agent-runs/` under it.
+   * Directory the sandbox runs in. Defaults to `~/.vgent/harness/claude-code`.
+   * Never the user's repository. The bridge bootstrap and run data are not
+   * here any more: the harness keeps them in `HARNESS_STATE_DIR`.
    */
   dataDir?: string;
   /** Built-in tool permission mode. Defaults to `allow-edits`. */
@@ -99,7 +99,16 @@ export interface ClaudeCodeEngineOptions {
    * custom endpoint needs beyond its credential — see {@link claudeCodeProviderEnv}.
    */
   env?: Readonly<Record<string, string>>;
+  /**
+   * How long Claude Code waits for the user to answer an AskUserQuestion.
+   * Defaults to a day: the CLI's own default gives up after ten minutes, while
+   * the user may simply be away.
+   */
+  questionTimeoutMs?: number;
 }
+
+/** A day; see {@link ClaudeCodeEngineOptions.questionTimeoutMs}. */
+const DEFAULT_QUESTION_TIMEOUT_MS = 86_400_000;
 
 /**
  * Everything the runtime needs to run one model of an Anthropic-compatible
@@ -322,6 +331,7 @@ export async function createClaudeCodeEngine(options: ClaudeCodeEngineOptions): 
     port: 0,
     ...(options.thinking != null ? { thinking: options.thinking } : {}),
     ...(options.effort != null ? { effort: options.effort } : {}),
+    questionTimeoutMs: options.questionTimeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS,
     env: {
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

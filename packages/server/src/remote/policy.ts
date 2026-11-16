@@ -1,4 +1,5 @@
 import type { McpServerConfig } from "@vgent/engine";
+import { harnessStateDirectoryPath } from "@ai-sdk/harness";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -158,9 +159,10 @@ export function createHostStores(options: HostStoresOptions): HostStores {
       real(resolve(env.CODEX_HOME ?? join(home, ".codex"))),
       real(join(resolve(env.CLAUDE_CONFIG_DIR ?? join(home, ".claude")), ".credentials.json")),
       Promise.all(openCodeHomes.map((dir) => real(join(dir, "opencode", "auth.json")))),
-      // The engines' runtimes and their private homes stay in `~/.vgent/harness`
-      // even when the data dir is moved (`--data-dir`, `VGENT_DATA_DIR`).
-      real(join(home, ".vgent", "harness")),
+      // The engines' private homes stay in `~/.vgent/harness` even when the data
+      // dir is moved (`--data-dir`, `VGENT_DATA_DIR`); their runtimes and bridge
+      // state — event logs, start prompts — are in the harness's own directory.
+      Promise.all([join(home, ".vgent", "harness"), harnessStateDirectoryPath({ sandboxHomeDir: home })].map((dir) => real(dir))),
     ]);
     return { data, areas, codex, claude, openCode, runtimes };
   };
@@ -170,14 +172,14 @@ export function createHostStores(options: HostStoresOptions): HostStores {
       const target = await real(resolve(await real(resolve(root)), path));
       const { data, areas, codex, claude, openCode, runtimes } = await stores();
       const ownedByTask = areas.some((area) => within(target, area));
-      if ((within(target, data) && !ownedByTask) || within(target, codex) || within(target, runtimes) || target === claude || openCode.includes(target)) {
+      if ((within(target, data) && !ownedByTask) || within(target, codex) || runtimes.some((dir) => within(target, dir)) || target === claude || openCode.includes(target)) {
         throw remoteForbidden("这个文件只能在主机上查看");
       }
     },
     async assertRegistrable(path) {
       const target = await real(resolve(path));
       const { data, codex, runtimes } = await stores();
-      if (within(target, data) || within(target, codex) || within(target, runtimes)) throw remoteForbidden("这个目录只能在主机上添加为项目");
+      if (within(target, data) || within(target, codex) || runtimes.some((dir) => within(target, dir))) throw remoteForbidden("这个目录只能在主机上添加为项目");
     },
   };
 }

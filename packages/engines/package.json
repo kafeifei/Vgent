@@ -19,11 +19,11 @@
     "test": "vitest run --root ../.. --project @vgent/engines"
   },
   "dependencies": {
-    "@ai-sdk/harness": "1.0.121",
-    "@ai-sdk/harness-claude-code": "1.0.125",
-    "@ai-sdk/harness-opencode": "1.0.123",
+    "@ai-sdk/harness": "1.0.184",
+    "@ai-sdk/harness-claude-code": "1.0.188",
+    "@ai-sdk/harness-opencode": "1.0.187",
     "@vgent/engine": "workspace:*",
     "@vgent/sandbox-local": "workspace:*",
-    "ai": "7.0.111"
+    "ai": "7.0.173"
   }
 }

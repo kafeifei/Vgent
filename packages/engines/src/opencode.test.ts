@@ -15,10 +15,13 @@ describe("openCodeAuthContent", () => {
 });
 
 describe("OpenCode bridge patch", () => {
-  it("holds a permission request until its tool call is out (patches/@ai-sdk__harness-opencode)", async () => {
+  it("puts apply_patch on the wire as an edit (patches/@ai-sdk__harness-opencode)", async () => {
     const recipe = await harnessBootstrapRecipe("opencode");
     const bridge = recipe?.files.find((file) => file.path.endsWith("/bridge.mjs"))?.content ?? "";
-    expect(bridge).toContain("heldPermissions");
-    expect(bridge).toContain("toolCallIsOut(callID)");
+    expect(bridge).toContain('apply_patch: "edit"');
+    // Upstream now sends the tool call before its approval request itself; the
+    // hold this patch used to carry is gone.
+    expect(bridge).toContain("emitApprovalRequest");
+    expect(bridge).not.toContain("heldPermissions");
   });
 });

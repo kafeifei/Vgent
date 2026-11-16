@@ -3,17 +3,18 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 
-it("the shipped Claude bridge forwards native subscription windows without unrelated account fields", async () => {
+/**
+ * The adapter forwards Claude Code's `rate_limit_event` to the host as a raw
+ * part by itself (the hunk this repository used to patch in is gone). The
+ * server takes the quota out of it and keeps the event out of the transcript:
+ * `server/src/engines/account-usage.test.ts`.
+ */
+it("the shipped Claude bridge forwards native subscription quota events as raw parts", async () => {
   const require = createRequire(import.meta.url);
   const source = await readFile(join(dirname(require.resolve("@ai-sdk/harness-claude-code")), "bridge/index.mjs"), "utf8");
-  const start = source.indexOf('if (type === "rate_limit_event")');
-  const end = source.indexOf('if (type === "command_lifecycle")', start);
-  if (start < 0 || end < start) throw new Error("Claude bridge quota forwarding block is missing");
-  // Execute the installed bootstrap's event branch, not a copy of its implementation.
-  const run = new Function("messages", "emit", `for (const msg of messages) { const type = msg.type; ${source.slice(start, end)} }`);
-  const windows = { five_hour: { utilization: 0, resetsAt: 2_000_000_000 }, seven_day: { utilization: 0.65, resetsAt: 2_000_000_001 } };
-  const events: unknown[] = [];
-  run([{ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: windows, privateField: "must-not-leave-runtime" } }, { type: "rate_limit_event" }, { type: "assistant" }], (event: unknown) => events.push(event));
-  expect(events).toEqual([{ type: "raw", rawValue: { type: "vgent-account-usage", info: { status: "allowed", utilization: undefined, resetsAt: undefined, rateLimitType: undefined, unifiedWindows: windows } } }]);
-  expect(JSON.stringify(events)).not.toContain("must-not-leave-runtime");
+  const start = source.indexOf('type === "rate_limit_event"');
+  expect(start).toBeGreaterThan(0);
+  expect(source.slice(start, start + 400)).toContain('type: "raw"');
+  expect(source.slice(start, start + 400)).toContain("rawValue: msg");
+  expect(source).not.toContain("vgent-account-usage");
 });

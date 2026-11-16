@@ -1,0 +1,82 @@
+diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
+index cb401b06d0593e9b21f2dc9f18358752415ca113..549cc70a61708efbd8640f9d48fe717b454e3122 100644
+--- a/dist/bridge/index.mjs
++++ b/dist/bridge/index.mjs
+@@ -1094,9 +1094,10 @@ function mapUsage(tokens) {
+ 	const value = extractOpenCodeTokens(tokens) ?? zeroOpenCodeTokens();
+ 	const cacheRead = value.cache.read;
+ 	return {
++		raw: { vgentInputTokensIncludeCache: true },
+ 		inputTokens: {
+-			total: value.input,
+-			noCache: Math.max(0, value.input - cacheRead),
++			total: value.input + cacheRead + value.cache.write,
++			noCache: value.input,
+ 			cacheRead,
+ 			cacheWrite: value.cache.write
+ 		},
+@@ -1148,6 +1149,7 @@ function addUsage({ left, right }) {
+ 	const leftOutput = asTokenGroup(left.outputTokens);
+ 	const rightOutput = asTokenGroup(right.outputTokens);
+ 	return {
++		raw: { vgentInputTokensIncludeCache: true },
+ 		inputTokens: {
+ 			total: add({
+ 				left: leftInput.total,
+@@ -2173,7 +2175,8 @@ const OPENCODE_TO_WIRE = {
+ 	task: "agent",
+ 	agent: "agent",
+ 	askUserQuestions: "question",
+-	subtask: "agent"
++	subtask: "agent",
++	apply_patch: "edit"
+ };
+ const BUILTIN_TOOL_PERMISSION = {
+ 	askUserQuestions: "question",
+@@ -3580,4 +3583,3 @@ function emitFatal(message) {
+ //#endregion
+ export {};
+ 
+-//# sourceMappingURL=index.mjs.map
+\ No newline at end of file
+diff --git a/src/bridge/index.ts b/src/bridge/index.ts
+index 6c53814f1c552f6ad14af6517ee7ab7f1229db36..b2ee79d574ae070825070f574987c6f8b7bc650b 100644
+--- a/src/bridge/index.ts
++++ b/src/bridge/index.ts
+@@ -116,6 +116,9 @@ const OPENCODE_TO_WIRE: Readonly<Record<string, string>> = {
+   agent: 'agent',
+   askUserQuestions: 'question',
+   subtask: 'agent',
++  // Vgent patch: OpenCode hands GPT models `apply_patch` in place of edit and
++  // write. On the wire it is an edit, so the host knows the call.
++  apply_patch: 'edit',
+ };
+ 
+ type OpenCodePermissionName =
+diff --git a/src/bridge/opencode-usage.ts b/src/bridge/opencode-usage.ts
+index 5c3d1c682500fe85fb6becef9ca782ee77c66b4c..7b7a27ef4936ead8a5757e6b30260a96cbff0a19 100644
+--- a/src/bridge/opencode-usage.ts
++++ b/src/bridge/opencode-usage.ts
+@@ -19,9 +19,12 @@ export function mapUsage(tokens: unknown): HarnessUsage {
+   const value = extractOpenCodeTokens(tokens) ?? zeroOpenCodeTokens();
+   const cacheRead = value.cache.read;
+   return {
++    // Vgent: distinguish this mapping from an older, still-attached bridge.
++    raw: { vgentInputTokensIncludeCache: true },
+     inputTokens: {
+-      total: value.input,
+-      noCache: Math.max(0, value.input - cacheRead),
++      // OpenCode has already subtracted both cache buckets from `input`.
++      total: value.input + cacheRead + value.cache.write,
++      noCache: value.input,
+       cacheRead,
+       cacheWrite: value.cache.write,
+     },
+@@ -81,6 +84,7 @@ export function addUsage({
+   const leftOutput = asTokenGroup(left.outputTokens);
+   const rightOutput = asTokenGroup(right.outputTokens);
+   return {
++    raw: { vgentInputTokensIncludeCache: true },
+     inputTokens: {
+       total: add({ left: leftInput.total, right: rightInput.total }),
+       noCache: add({ left: leftInput.noCache, right: rightInput.noCache }),

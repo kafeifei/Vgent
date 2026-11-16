@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,38 @@ describe("createLocalSandboxSession", () => {
     expect(() => session.writeTextFile({ path: "unicode.txt", content: "bad", encoding: "invalid" })).toThrow(
       /encoding/,
     );
+  });
+
+  it("stats, lists and deletes paths the way the sandbox interface asks", async () => {
+    const { cwd, session } = await fixture();
+    await session.writeTextFile({ path: "dir/a.txt", content: "abc" });
+    await symlink(join(cwd, "dir"), join(cwd, "link"));
+
+    expect(await session.stat({ path: "dir/a.txt" })).toEqual({ type: "file", size: 3 });
+    expect((await session.stat({ path: "dir" }))?.type).toBe("directory");
+    // Links are followed by stat and reported as links by a listing.
+    expect((await session.stat({ path: "link" }))?.type).toBe("directory");
+    expect(await session.stat({ path: "missing" })).toBeNull();
+
+    expect((await session.listDirectory({ path: "." }))?.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: "dir", type: "directory" },
+      { name: "link", type: "symlink" },
+    ]);
+    expect(await session.listDirectory({ path: "missing" })).toBeNull();
+    await expect(session.listDirectory({ path: "dir/a.txt" })).rejects.toThrow();
+
+    await expect(session.deleteFile({ path: "dir" })).rejects.toThrow("directory");
+    // A link is deleted itself, not what it points at.
+    expect(await session.deleteFile({ path: "link" })).toBe(true);
+    expect(await session.readTextFile({ path: "dir/a.txt" })).toBe("abc");
+    expect(await session.deleteFile({ path: "dir/a.txt" })).toBe(true);
+    expect(await session.deleteFile({ path: "dir/a.txt" })).toBe(false);
+  });
+
+  it("refuses a process with writable stdin before starting it", async () => {
+    const { cwd, session } = await fixture();
+    await expect(session.spawn({ command: "touch started", stdin: true })).rejects.toThrow("stdin");
+    expect(await session.stat({ path: join(cwd, "started") })).toBeNull();
   });
 
   it("runs with explicit cwd/environment and returns nonzero exit with both streams", async () => {

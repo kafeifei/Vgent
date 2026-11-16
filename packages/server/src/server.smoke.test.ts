@@ -175,7 +175,8 @@ describe("@vgent/server (smoke)", () => {
   /**
    * The regression this pins down: 「拒绝」 on a Claude Code approval used to
    * leave the thread 「进行中」 forever, because the denial never reached the
-   * runtime (see `stripDeniedApprovalResults`). Only a real bridge can prove
+   * runtime (the harness skipped a denial that came with its synthetic
+   * `execution-denied` result, until 1.0.184). Only a real bridge can prove
    * the turn now ends by itself, so this one costs a request.
    */
   smoke(

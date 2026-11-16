@@ -170,6 +170,12 @@ export class ThreadChats {
   /** Threads whose resume request just answered 204; read once the resume returns. */
   private readonly noStream = new Set<string>();
   /**
+   * Threads left while their resume request was still out. Its answer is about
+   * a visit that is over: it is not remembered in `idleAt`, and a task that is
+   * back on screen by the time it returns asks again.
+   */
+  private readonly leftWhileAsking = new Set<string>();
+  /**
    * The messages of each chat as they last were with nothing of the human's in
    * them that the server has not seen: the record as loaded, or the end of a
    * stream. Dropped the moment a stream starts writing. It is what a chat goes
@@ -688,6 +694,7 @@ export class ThreadChats {
     this.idleAt.delete(threadId);
     const chat = this.chats.get(threadId);
     if (chat == null || this.accepting.has(threadId)) return;
+    if (this.resuming.has(threadId)) this.leftWhileAsking.add(threadId);
     const holding = this.resuming.has(threadId) || chat.status === "streaming" || (accepted && chat.status === "submitted");
     if (!holding) return;
     this.detached.add(threadId);
@@ -764,6 +771,7 @@ export class ThreadChats {
     const asked = this.latest.get(threadId)?.updatedAt;
     this.resuming.add(threadId);
     this.noStream.delete(threadId);
+    this.leftWhileAsking.delete(threadId);
     try {
       await chat.resumeStream();
     } catch (error) {
@@ -771,9 +779,14 @@ export class ThreadChats {
     } finally {
       if (generation === this.generation) {
         this.resuming.delete(threadId);
+        const left = this.leftWhileAsking.delete(threadId);
         // 204: nothing to join. A stream that ran and ended, or dropped, is not
         // recorded — the next snapshot may attach again, as before.
-        if (this.noStream.delete(threadId) && asked != null && this.chats.get(threadId) === chat) this.idleAt.set(threadId, asked);
+        if (this.noStream.delete(threadId) && !left && asked != null && this.chats.get(threadId) === chat) this.idleAt.set(threadId, asked);
+        // Left and come back while the request was out: the return found it
+        // still asking and did nothing, so it is looked at again now.
+        const summary = this.latest.get(threadId);
+        if (left && summary != null && threadId === this.focused && this.chats.get(threadId) === chat) this.reconcile(summary);
       }
     }
   }
@@ -841,6 +854,7 @@ export class ThreadChats {
     this.detached.delete(threadId);
     this.idleAt.delete(threadId);
     this.noStream.delete(threadId);
+    this.leftWhileAsking.delete(threadId);
     this.settled.delete(threadId);
     this.posting.delete(threadId);
     this.unsent.delete(threadId);
@@ -859,6 +873,7 @@ export class ThreadChats {
     this.detached.clear();
     this.idleAt.clear();
     this.noStream.clear();
+    this.leftWhileAsking.clear();
     this.settled.clear();
     this.posting.clear();
     this.unsent.clear();

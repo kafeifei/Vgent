@@ -152,7 +152,9 @@ describe.each([
     replayedSearch(bodies[2]!, store);
     expect(bodies[2]!.input.slice(0, bodies[1]!.input.length)).toEqual(bodies[1]!.input);
     if (store) {
-      expect(bodies[2]!.input).toContainEqual({ type: "item_reference", id: "msg_1" });
+      // A reasoning model's stored reply is referenced by id only when its
+      // reasoning item precedes it; this reply has none, so it goes inline.
+      expect(bodies[2]!.input).toContainEqual({ role: "assistant", content: "Done" });
     } else {
       expect(bodies[2]!.input.filter((item) => item.type)).toEqual(bodies[1]!.input.filter((item) => item.type));
     }

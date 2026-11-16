@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { constants } from "node:os";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -160,7 +160,11 @@ export async function createLocalSandboxSession(
 
   const localPath = (path: string) => resolve(cwd, path);
 
-  const spawn: SandboxSession["spawn"] = async (input: ProcessOptions): Promise<SandboxProcess> => {
+  const spawnProcess = async (input: ProcessOptions): Promise<SandboxProcess> => {
+    // The interface asks an implementation without writable stdin to reject
+    // before starting the command. Standard input here is the tie to this
+    // process (`spawnTied`), so it cannot be handed to the caller.
+    if (input.stdin === true) throw new Error("Local sandbox processes do not take writable stdin.");
     assertActive(input.abortSignal);
     const processCwd = await realpath(localPath(input.workingDirectory ?? "."));
     assertActive(input.abortSignal);
@@ -272,6 +276,8 @@ export async function createLocalSandboxSession(
       kill: () => record.terminate(),
     };
   };
+  // `stdin: true` is refused above, so no call resolves to a writable process.
+  const spawn = spawnProcess as unknown as SandboxSession["spawn"];
 
   const capture = async (stream: ReadableStream<Uint8Array>): Promise<string> => {
     const reader = stream.getReader();
@@ -359,9 +365,51 @@ export async function createLocalSandboxSession(
     writeFile,
     writeBinaryFile,
     writeTextFile: input => writeBinaryFile({ ...input, content: Buffer.from(input.content, encoding(input.encoding)) }),
+    stat: async input => {
+      assertActive(input.abortSignal);
+      try {
+        const info = await stat(localPath(input.path));
+        return { type: info.isFile() ? "file" : info.isDirectory() ? "directory" : "other", size: info.size };
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+    },
+    listDirectory: async input => {
+      assertActive(input.abortSignal);
+      try {
+        const entries = await readdir(localPath(input.path), { withFileTypes: true });
+        return entries.map(entry => ({
+          name: entry.name,
+          type: entry.isSymbolicLink()
+            ? ("symlink" as const)
+            : entry.isFile()
+              ? ("file" as const)
+              : entry.isDirectory()
+                ? ("directory" as const)
+                : ("other" as const),
+        }));
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+    },
+    deleteFile: async input => {
+      assertActive(input.abortSignal);
+      const filePath = localPath(input.path);
+      try {
+        // lstat, so a link to a directory is removed as the link it is.
+        if ((await lstat(filePath)).isDirectory()) throw new Error(`Cannot delete ${input.path}: it is a directory.`);
+        await unlink(filePath);
+        return true;
+      } catch (error) {
+        if (isMissing(error)) return false;
+        throw error;
+      }
+    },
     spawn,
     run: async input => {
-      const proc = await spawn(input);
+      const proc = await spawnProcess(input);
       const results = [proc.wait(), capture(proc.stdout), capture(proc.stderr)] as const;
       try {
         const [exit, stdout, stderr] = await Promise.all(results);

@@ -18,9 +18,9 @@ export interface OpenCodeEngineOptions {
   /** Repository the agent works in. Becomes the harness session working directory. */
   repoPath: string;
   /**
-   * Directory the sandbox runs in, holding the bridge bootstrap and run data.
-   * Defaults to `~/.vgent/harness/opencode`. Never the user's repository: the
-   * adapter installs `.harness-bootstrap/` and `.agent-runs/` under it.
+   * Directory the sandbox runs in. Defaults to `~/.vgent/harness/opencode`.
+   * Never the user's repository. The bridge bootstrap and run data are not
+   * here any more: the harness keeps them in `HARNESS_STATE_DIR`.
    */
   dataDir?: string;
   /** Built-in tool permission mode. Defaults to `allow-edits`. */

@@ -1,6 +1,7 @@
 /**
  * `@vgent/engines` — pluggable engines exposed uniformly as AI SDK `Agent`s.
  */
+export { HARNESS_STATE_DIR } from "./shared.js";
 export {
   CLAUDE_CODE_EFFORTS,
   claudeCodeEffort,

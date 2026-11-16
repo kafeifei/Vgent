@@ -20,7 +20,7 @@
     "test": "vitest run --root ../.. --project @vgent/server"
   },
   "dependencies": {
-    "@ai-sdk/harness": "1.0.121",
+    "@ai-sdk/harness": "1.0.184",
     "@earendil-works/chord": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-durable": "1.5.2",
@@ -39,7 +39,7 @@
     "@vgent/lifeline": "workspace:*",
     "@vgent/providers": "workspace:*",
     "@vgent/tools": "workspace:*",
-    "ai": "7.0.111",
+    "ai": "7.0.173",
     "hono": "4.13.18",
     "node-rsa": "1.1.1"
   }

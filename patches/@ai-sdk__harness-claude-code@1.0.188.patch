@@ -1,0 +1,1401 @@
+diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
+index 64e55df6a34edfab8541a09252df74fb5efc5a95..fb3b24c7ab347d6f57060f9ba3a679d74f102be1 100644
+--- a/dist/bridge/index.mjs
++++ b/dist/bridge/index.mjs
+@@ -462,6 +462,8 @@ async function runBridge(options) {
+ 	}
+ 	const pendingToolResults = /* @__PURE__ */ new Map();
+ 	const bufferedToolResults = [];
++	// Vgent patch: tool calls whose request was withdrawn before a result arrived.
++	const expiredToolCallIds = /* @__PURE__ */ new Set();
+ 	const pendingToolApprovals = /* @__PURE__ */ new Map();
+ 	const writeBridgeMeta = async (state) => {
+ 		try {
+@@ -606,11 +608,27 @@ async function runBridge(options) {
+ 						const request = typeof requestInput === "string" ? { toolCallId: requestInput } : requestInput;
+ 						const bufferedIndex = bufferedToolResults.findIndex((buffered) => buffered.toolCallId === request.toolCallId || request.matches?.(buffered.result) === true);
+ 						if (bufferedIndex >= 0) return Promise.resolve(bufferedToolResults.splice(bufferedIndex, 1)[0].result);
+-						return new Promise((resolve) => {
+-							pendingToolResults.set(request.toolCallId, {
+-								resolve,
++						const { abortSignal } = request;
++						if (abortSignal?.aborted) {
++							expiredToolCallIds.add(request.toolCallId);
++							return Promise.reject(abortSignal.reason);
++						}
++						return new Promise((resolve, reject) => {
++							const onAbort = () => {
++								if (pendingToolResults.get(request.toolCallId) !== pending) return;
++								pendingToolResults.delete(request.toolCallId);
++								expiredToolCallIds.add(request.toolCallId);
++								reject(abortSignal.reason);
++							};
++							const pending = {
++								resolve: (result) => {
++									abortSignal?.removeEventListener("abort", onAbort);
++									resolve(result);
++								},
+ 								matches: request.matches
+-							});
++							};
++							pendingToolResults.set(request.toolCallId, pending);
++							abortSignal?.addEventListener("abort", onAbort, { once: true });
+ 						});
+ 					},
+ 					requestToolApproval: (approvalId) => new Promise((resolve) => {
+@@ -656,6 +674,14 @@ async function runBridge(options) {
+ 				return;
+ 			}
+ 			case "tool-result": {
++				if (expiredToolCallIds.has(msg.toolCallId)) {
++					emitWarning({ message: `Dropped a tool result for ${msg.toolCallId}: its request was withdrawn before the result arrived.` });
++					emit({
++						type: "raw",
++						rawValue: { type: "vgent-tool-result-expired", toolCallId: msg.toolCallId }
++					});
++					return;
++				}
+ 				const result = {
+ 					output: msg.output,
+ 					isError: msg.isError,
+@@ -1878,7 +1904,7 @@ function createPermissionOptions(input) {
+ 	};
+ }
+ function createQuestionPreToolUseHook(input) {
+-	return async (hookInput, toolUseID) => {
++	return async (hookInput, toolUseID, options) => {
+ 		if (hookInput.hook_event_name !== "PreToolUse" || hookInput.tool_name !== "AskUserQuestion") return {};
+ 		const nativeInput = hookInput.tool_input;
+ 		const canonicalInput = toHarnessQuestionsInput(nativeInput);
+@@ -1895,15 +1921,29 @@ function createQuestionPreToolUseHook(input) {
+ 		});
+ 		const questionKey = claudeCodeQuestionKey(nativeInput);
+ 		input.markWaitingOnHostInput(toolCallId);
+-		const nativeResult = toClaudeCodeQuestionResult({
+-			nativeInput,
+-			output: (await input.turn.requestToolResult({
++		// Vgent patch: withdraw the request when the CLI stops waiting for the hook.
++		const signal = options?.signal;
++		let result;
++		try {
++			result = await input.turn.requestToolResult({
+ 				toolCallId,
+ 				matches: (candidate) => {
+ 					const nativeRequest = candidate.toolResult?.providerOptions?.["claude-code"]?.nativeRequest;
+ 					return nativeRequest != null && claudeCodeQuestionKey(nativeRequest) === questionKey;
+-				}
+-			}).finally(() => input.clearWaitingOnHostInput(toolCallId))).output
++				},
++				...signal != null ? { abortSignal: signal } : {}
++			}).finally(() => input.clearWaitingOnHostInput(toolCallId));
++		} catch (error) {
++			if (signal?.aborted !== true) throw error;
++			return { hookSpecificOutput: {
++				hookEventName: "PreToolUse",
++				permissionDecision: "deny",
++				permissionDecisionReason: "The question expired before the user answered it."
++			} };
++		}
++		const nativeResult = toClaudeCodeQuestionResult({
++			nativeInput,
++			output: result.output
+ 		});
+ 		return { hookSpecificOutput: {
+ 			hookEventName: "PreToolUse",
+@@ -2399,7 +2439,18 @@ async function runTurn(start, turn) {
+ 		for await (const msg of messages()) {
+ 			if (abortCtl.signal.aborted) break;
+ 			const type = msg.type;
+-			if (type === "command_lifecycle") queryInput.handleLifecycle(msg);
++			if (type === "command_lifecycle") {
++				queryInput.handleLifecycle(msg);
++				// Vgent patch: when a steering message is taken up and finished.
++				emit({
++					type: "raw",
++					rawValue: {
++						type: "vgent-steer-lifecycle",
++						messageId: msg.command_uuid,
++						state: msg.state
++					}
++				});
++			}
+ 			const sessionId = msg.session_id;
+ 			if (typeof sessionId === "string" && sessionId.length > 0) lastClaudeSessionId = sessionId;
+ 			emitStreamEvent(msg);
+@@ -2663,4 +2714,3 @@ function emitFatal(message) {
+ //#endregion
+ export {};
+ 
+-//# sourceMappingURL=index.mjs.map
+\ No newline at end of file
+diff --git a/dist/index.js b/dist/index.js
+index b948b0ea2d78db7ec4ac20bfc3673fa5c0cf3107..a262605501a9e8d2840ad136db48fbbace630e61 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1144,6 +1144,7 @@ function createClaudeCode(settings = {}) {
+ 					isResume: true,
+ 					continueOnFirstPrompt: false,
+ 					rerunContinue: false,
++					bridgeTurnOpen: bridgeHello?.state == null || bridgeHello.state === "running",
+ 					bridgePort: coords.port,
+ 					bridgePrivateKey: coords.privateKey,
+ 					sandboxId,
+@@ -1274,6 +1275,7 @@ function createClaudeCode(settings = {}) {
+ 				continueOnFirstPrompt: respawnStrategy !== void 0,
+ 				...resumeSessionId ? { resumeSessionId } : {},
+ 				rerunContinue: respawnStrategy === "rerun",
++				bridgeTurnOpen: false,
+ 				...respawnStrategy === "rerun" ? { deferredToolUseId: (startOpts.continueFrom ?? startOpts.resumeFrom?.continueFrom)?.pendingToolApprovals?.find((approval) => approval.kind === "builtin")?.toolCallId } : {},
+ 				bridgePort: boundPort,
+ 				bridgePrivateKey: bridgeAuth.privateKey,
+@@ -1300,12 +1302,64 @@ function createClaudeCode(settings = {}) {
+ * be in place before the bridge is spawned without mutating the session
+ * workdir. Each file uses the YAML-frontmatter shape the CLI expects.
+ */
+-function createSession({ sessionId, channel, startId, finishListenerAttachment, proc, maxTurns, skillOverrides, maxBudgetUsd, additionalDirectories, strictMcpConfig, autoMode, questionTimeoutMs, excludeDynamicSections, agentProgressSummaries, forwardSubagentText, env, thinking, effort, isResume, continueOnFirstPrompt, resumeSessionId, rerunContinue, deferredToolUseId, bridgePort, bridgePrivateKey, sandboxId, sandboxCredentialEnvironment, debug, permissionMode, builtinToolFiltering, sandbox, sandboxHomeDir, mcpServers, toolHints, supportsUserMessageResponses, getBridgeHello, turnStartTimeoutMs }) {
++function createSession({ sessionId, channel, startId, finishListenerAttachment, proc, maxTurns, skillOverrides, maxBudgetUsd, additionalDirectories, strictMcpConfig, autoMode, questionTimeoutMs, excludeDynamicSections, agentProgressSummaries, forwardSubagentText, env, thinking, effort, isResume, continueOnFirstPrompt, resumeSessionId, rerunContinue, bridgeTurnOpen: initialBridgeTurnOpen, deferredToolUseId, bridgePort, bridgePrivateKey, sandboxId, sandboxCredentialEnvironment, debug, permissionMode, builtinToolFiltering, sandbox, sandboxHomeDir, mcpServers, toolHints, supportsUserMessageResponses, getBridgeHello, turnStartTimeoutMs }) {
+ 	let stopped = false;
+ 	let stopPromise;
+ 	let pendingResumeFlag = continueOnFirstPrompt;
+ 	let lastClaudeSessionId = resumeSessionId;
+ 	let activeStartId = startId;
++	// Vgent patch: whether the bridge runs a turn that can still take answer frames.
++	let bridgeTurnOpen = initialBridgeTurnOpen;
++	channel.onClose(() => {
++		bridgeTurnOpen = false;
++	});
++	const lateSubmissionContext = {
++		toolCalls: /* @__PURE__ */ new Map(),
++		approvalToolCallIds: /* @__PURE__ */ new Map()
++	};
++	const recordToolRequest = (event) => {
++		if (event.type === "tool-call") lateSubmissionContext.toolCalls.set(event.toolCallId, {
++			toolName: event.nativeName ?? event.toolName,
++			input: event.input,
++			nativeRequest: event.providerMetadata?.["claude-code"]?.nativeRequest
++		});
++		else if (event.type === "tool-approval-request") lateSubmissionContext.approvalToolCallIds.set(event.approvalId, event.toolCallId);
++	};
++	const buildLateStart = ({ prompt, turnOpts }) => ({
++		type: "start",
++		prompt,
++		tools: (turnOpts.tools ?? []).map((t) => ({
++			name: t.name,
++			description: t.description,
++			inputSchema: t.inputSchema
++		})),
++		...turnOpts.responseFormat == null ? {} : { responseFormat: turnOpts.responseFormat },
++		...turnOpts.instructions ? { instructions: turnOpts.instructions } : {},
++		model: turnOpts.model,
++		maxTurns,
++		...skillOverrides !== void 0 ? { skillOverrides } : {},
++		...maxBudgetUsd !== void 0 ? { maxBudgetUsd } : {},
++		...additionalDirectories !== void 0 ? { additionalDirectories: [...additionalDirectories] } : {},
++		...strictMcpConfig !== void 0 ? { strictMcpConfig } : {},
++		...autoMode !== void 0 ? { autoMode } : {},
++		...questionTimeoutMs !== void 0 ? { questionTimeoutMs } : {},
++		...excludeDynamicSections !== void 0 ? { excludeDynamicSections } : {},
++		...agentProgressSummaries !== void 0 ? { agentProgressSummaries } : {},
++		...forwardSubagentText !== void 0 ? { forwardSubagentText } : {},
++		...env !== void 0 ? { env } : {},
++		thinking,
++		...effort !== void 0 ? { effort } : {},
++		...turnOpts.skills.length > 0 ? {
++			skills: turnOpts.skills.map((skill) => skill.name),
++			readableSkillRoots: turnOpts.skills.map((skill) => `${sandboxHomeDir}/.claude/skills/${skill.name}`)
++		} : {},
++		...mcpServers == null ? {} : { mcpServers },
++		...toolHints == null ? {} : { toolHints },
++		...permissionMode ? { permissionMode } : {},
++		...builtinToolFiltering ? { builtinToolFiltering } : {},
++		...debug ? { debug } : {},
++		...lastClaudeSessionId ? { resumeSessionId: lastClaudeSessionId } : { continue: true }
++	});
+ 	const wireTurn = (turnOpts) => {
+ 		activeStartId = turnOpts.startId;
+ 		let expectedStartId = turnOpts.startId;
+@@ -1392,6 +1446,68 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 			onResponse: (listener) => channel.on("user-message-response", listener),
+ 			onReconnect: (listener) => channel.onReconnect(listener)
+ 		}) : void 0;
++		const sendStart = (message) => {
++			if (isSettled) return;
++			startCursor = Math.max(channel.lastSeenEventId ?? 0, getBridgeHello()?.lastSeq ?? 0);
++			pendingStart = {
++				...message,
++				startId: expectedStartId
++			};
++			startTimer = setTimeout(() => {
++				if (isSettled || pendingStart == null) return;
++				failStart(/* @__PURE__ */ new Error(`claude-code bridge did not emit a turn event within ${turnStartTimeoutMs}ms.`));
++			}, turnStartTimeoutMs);
++			startTimer.unref?.();
++			try {
++				sendPendingStart();
++				bridgeTurnOpen = true;
++			} catch (error) {
++				done.catch(() => {});
++				settleError(error);
++				throw error;
++			}
++		};
++		// Vgent patch: answers the bridge's current turn can no longer take go
++		// out as the prompt of a new `start` in the same conversation.
++		const lateSubmissions = [];
++		const sentToolResults = /* @__PURE__ */ new Map();
++		const answeredToolCallIds = /* @__PURE__ */ new Set();
++		let holdFinish = turnOpts.late === true;
++		let lateStartSent = false;
++		let lateTurnStarted = false;
++		let lateFlushScheduled = false;
++		const sendLateStart = () => {
++			if (isSettled || lateStartSent || turnOpts.abortSignal?.aborted) return;
++			lateStartSent = true;
++			expectedStartId = generateId();
++			activeStartId = expectedStartId;
++			try {
++				pendingResumeFlag = false;
++				sendStart(buildLateStart({
++					prompt: renderLateSubmissions({
++						submissions: lateSubmissions.splice(0),
++						context: lateSubmissionContext
++					}),
++					turnOpts: turnOpts.startOpts
++				}));
++			} catch (err) {
++				settleError(err);
++			}
++		};
++		const collectLate = (submission) => {
++			lateSubmissions.push(submission);
++			if (lateFlushScheduled) return;
++			lateFlushScheduled = true;
++			setTimeout(sendLateStart, 0);
++		};
++		const onExpiredToolResult = (toolCallId) => {
++			const submission = sentToolResults.get(toolCallId);
++			if (submission == null || lateStartSent) return;
++			sentToolResults.delete(toolCallId);
++			lateSubmissions.push(submission);
++			holdFinish = true;
++			if (!bridgeTurnOpen) sendLateStart();
++		};
+ 		for (const type of [
+ 			"stream-start",
+ 			"text-start",
+@@ -1411,17 +1527,31 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 			"raw"
+ 		]) unsubs.push(channel.on(type, (msg) => {
+ 			if (!belongsToTurn(msg)) return;
++			const rawValue = msg.type === "raw" ? msg.rawValue : void 0;
++			if (rawValue?.type === "vgent-tool-result-expired" && typeof rawValue.toolCallId === "string") {
++				onExpiredToolResult(rawValue.toolCallId);
++				return;
++			}
++			if (msg.type === "stream-start" && lateStartSent) lateTurnStarted = true;
++			if (msg.type === "tool-result" && holdFinish && !lateTurnStarted && (answeredToolCallIds.has(msg.toolCallId) || msg.toolName === "askUserQuestions")) return;
++			recordToolRequest(msg);
+ 			forward(msg);
+ 		}));
+ 		unsubs.push(channel.on("finish", (msg) => {
+ 			if (!belongsToTurn(msg)) return;
++			bridgeTurnOpen = false;
+ 			const metadata = msg.harnessMetadata?.["claude-code"]?.sessionId;
+ 			if (typeof metadata === "string" && metadata.length > 0) lastClaudeSessionId = metadata;
++			if (holdFinish && !lateTurnStarted) {
++				if (lateSubmissions.length > 0) sendLateStart();
++				return;
++			}
+ 			forward(msg);
+ 			settleSuccess();
+ 		}));
+ 		unsubs.push(channel.on("error", (msg) => {
+ 			if (!belongsToTurn(msg)) return;
++			bridgeTurnOpen = false;
+ 			forward(msg);
+ 			settleError(msg.error);
+ 		}));
+@@ -1436,11 +1566,13 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 			settleError(/* @__PURE__ */ new Error("claude-code bridge closed before the turn finished."));
+ 		};
+ 		channel.onClose(onClose);
++		if (channel.isClosed()) onClose();
+ 		const onAbort = () => {
+ 			if (isSettled) return;
+ 			try {
+ 				channel.send({ type: "abort" });
+ 			} catch {}
++			bridgeTurnOpen = false;
+ 			settleError(turnOpts.abortSignal?.reason ?? new DOMException("Aborted", "AbortError"));
+ 		};
+ 		if (turnOpts.abortSignal) {
+@@ -1450,6 +1582,14 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 		return {
+ 			control: {
+ 				submitToolResult: async (input) => {
++					answeredToolCallIds.add(input.toolCallId);
++					if (turnOpts.late === true && !lateStartSent) {
++						collectLate({
++							type: "tool-result",
++							...input
++						});
++						return;
++					}
+ 					channel.send({
+ 						type: "tool-result",
+ 						toolCallId: input.toolCallId,
+@@ -1457,8 +1597,19 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 						isError: input.isError,
+ 						...input.toolResult !== void 0 ? { toolResult: input.toolResult } : {}
+ 					});
++					sentToolResults.set(input.toolCallId, {
++						type: "tool-result",
++						...input
++					});
+ 				},
+ 				submitToolApproval: async (input) => {
++					if (turnOpts.late === true && !lateStartSent) {
++						collectLate({
++							type: "tool-approval",
++							...input
++						});
++						return;
++					}
+ 					channel.send({
+ 						type: "tool-approval-response",
+ 						approvalId: input.approvalId,
+@@ -1466,34 +1617,15 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 						reason: input.reason
+ 					});
+ 				},
+-				...userMessageSubmitter == null ? {} : { submitUserMessage: async (text) => {
+-					await userMessageSubmitter.submit(text);
++				...userMessageSubmitter == null ? {} : { submitUserMessage: async (text, messageId) => {
++					await userMessageSubmitter.submit(text, messageId);
+ 				} },
+ 				done
+ 			},
+-			sendStart: (message) => {
+-				if (isSettled) return;
+-				startCursor = Math.max(channel.lastSeenEventId ?? 0, getBridgeHello()?.lastSeq ?? 0);
+-				pendingStart = {
+-					...message,
+-					startId: expectedStartId
+-				};
+-				startTimer = setTimeout(() => {
+-					if (isSettled || pendingStart == null) return;
+-					failStart(/* @__PURE__ */ new Error(`claude-code bridge did not emit a turn event within ${turnStartTimeoutMs}ms.`));
+-				}, turnStartTimeoutMs);
+-				startTimer.unref?.();
+-				try {
+-					sendPendingStart();
+-				} catch (error) {
+-					done.catch(() => {});
+-					settleError(error);
+-					throw error;
+-				}
+-			}
++			sendStart
+ 		};
+ 	};
+-	const prepareTurn = async (turnOpts) => {
++	const prepareTurn = async (turnOpts, { late = false } = {}) => {
+ 		if (turnOpts.responseFormat?.type === "json" && turnOpts.responseFormat.schema == null) throw new HarnessCapabilityUnsupportedError({
+ 			message: "Harness 'claude-code' requires a JSON schema for structured output.",
+ 			harnessId: "claude-code"
+@@ -1511,7 +1643,9 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 		return wireTurn({
+ 			emit: turnOpts.emit,
+ 			abortSignal: turnOpts.abortSignal,
+-			startId: turnOpts.startId
++			startId: turnOpts.startId,
++			startOpts: turnOpts,
++			late
+ 		});
+ 	};
+ 	return {
+@@ -1564,10 +1698,12 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ 			return control;
+ 		},
+ 		doContinueTurn: async (continueOpts) => {
++			// Vgent patch: the bridge turn this continuation answers is already over.
++			const late = !rerunContinue && !bridgeTurnOpen && !channel.isClosed();
+ 			const { control, sendStart } = await prepareTurn({
+ 				...continueOpts,
+ 				startId: rerunContinue ? generateId() : activeStartId
+-			});
++			}, { late });
+ 			if (rerunContinue && !continueOpts.abortSignal?.aborted) {
+ 				rerunContinue = false;
+ 				pendingResumeFlag = false;
+@@ -1742,6 +1878,129 @@ function createSession({ sessionId, channel, startId, finishListenerAttachment,
+ */
+ const claudeCode = createClaudeCode();
+ //#endregion
+-export { VERSION, claudeCode, createClaudeCode };
++// Vgent patch: puts answers that arrived after their turn ended to Claude in words.
++function renderLateSubmissions({
++  submissions,
++  context
++}) {
++  return submissions.map(
++    (submission) => submission.type === "tool-approval" ? renderLateApproval({ submission, context }) : renderLateToolResult({ submission, context })
++  ).join("\n\n");
++}
++function renderLateApproval({
++  submission,
++  context
++}) {
++  const toolCallId = context.approvalToolCallIds.get(submission.approvalId);
++  const toolName = toolCallId == null ? void 0 : context.toolCalls.get(toolCallId)?.toolName;
++  const request = toolName == null ? "your earlier tool request" : `your earlier ${toolName} request`;
++  const reason = submission.reason?.trim() ? ` (${submission.reason.trim()})` : "";
++  return submission.approved ? `The user approved ${request}${reason} after that turn had ended. Run it again if it is still needed.` : `The user denied ${request}${reason} after that turn had ended.`;
++}
++function renderLateToolResult({
++  submission,
++  context
++}) {
++  const recorded = context.toolCalls.get(submission.toolCallId);
++  const toolName = recorded?.toolName ?? submission.toolResult?.toolName;
++  const nativeRequest = submission.toolResult?.providerOptions?.["claude-code"]?.nativeRequest ?? recorded?.nativeRequest;
++  const isQuestion = nativeRequest != null || toolName === "AskUserQuestion" || toolName === "askUserQuestions";
++  if (isQuestion && !submission.isError) {
++    const questions = toLateQuestions(
++      nativeRequest ?? parseLateJson(recorded?.input)
++    );
++    const answers = questions == null ? void 0 : renderLateAnswers({ questions, output: submission.output });
++    if (answers != null) return answers;
++  }
++  const call = toolName == null ? "your earlier tool call" : `your earlier ${toolName} call`;
++  const output = submission.output;
++  if (output?.type === "execution-denied") {
++    const reason = typeof output.reason === "string" && output.reason.trim() ? ` (${output.reason.trim()})` : "";
++    return `The user denied ${call}${reason} after that turn had ended.`;
++  }
++  return `The result of ${call} arrived after that turn had ended${submission.isError ? " (the call failed)" : ""}:
++${stringifyLateOutput(submission.output)}`;
++}
++function toLateQuestions(source) {
++  const questions = source?.questions;
++  if (!Array.isArray(questions) || questions.length === 0) return void 0;
++  return questions.map((entry) => {
++    const question = entry ?? {};
++    return {
++      question: typeof question.question === "string" ? question.question : "",
++      labels: Array.isArray(question.options) ? question.options.map((option) => {
++        const label = option?.label;
++        return typeof label === "string" ? label : "";
++      }) : [],
++      multiSelect: question.multiSelect === true || question.allowMultiple === true
++    };
++  });
++}
++function renderLateAnswers({
++  questions,
++  output
++}) {
++  const { action, answers } = output ?? {};
++  if (action === "declined" || action === "cancelled") {
++    return "The user declined to answer your earlier questions.";
++  }
++  if (action !== "answered" && action !== "partially-answered") {
++    return void 0;
++  }
++  const answerMap = answers != null && typeof answers === "object" ? answers : {};
++  const answered = [];
++  const unanswered = [];
++  questions.forEach((question, index) => {
++    const answer = toLateAnswerText({
++      question,
++      answer: answerMap[`question-${index + 1}`]
++    });
++    if (answer == null) {
++      unanswered.push(question.question);
++    } else {
++      answered.push(`- ${question.question}: ${answer}`);
++    }
++  });
++  if (answered.length === 0) {
++    return "The user did not answer any of the questions from your earlier AskUserQuestion call.";
++  }
++  return [
++    "The user answered the questions from your earlier AskUserQuestion call after that call had timed out:",
++    ...answered,
++    ...unanswered.length > 0 ? [`The user left these questions unanswered: ${unanswered.join("; ")}`] : []
++  ].join("\n");
++}
++function toLateAnswerText({
++  question,
++  answer
++}) {
++  if (answer == null || typeof answer !== "object") return void 0;
++  const { optionIds, freeform } = answer;
++  if (typeof freeform === "string" && freeform.trim() !== "") return freeform;
++  const labels = (Array.isArray(optionIds) ? optionIds : []).flatMap((id) => {
++    if (typeof id !== "string" || !id.startsWith("option-")) return [];
++    const index = Number(id.slice("option-".length)) - 1;
++    const label = Number.isInteger(index) ? question.labels[index] : void 0;
++    return label ? [label] : [];
++  });
++  const text = question.multiSelect ? labels.join(", ") : labels[0];
++  return text ? text : void 0;
++}
++function parseLateJson(text) {
++  if (text == null) return void 0;
++  try {
++    return JSON.parse(text);
++  } catch {
++    return void 0;
++  }
++}
++function stringifyLateOutput(output) {
++  if (typeof output === "string") return output;
++  try {
++    return JSON.stringify(output ?? null);
++  } catch {
++    return String(output);
++  }
++}
++export { VERSION, claudeCode, createClaudeCode, createSession as __createClaudeCodeSessionForTesting };
+ 
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/src/bridge/index.ts b/src/bridge/index.ts
+index 9f14f484823953b26eeea90f1e70379e737c554a..b9ddfe0d984f6830d0da7d10a9ad97f41ab3d714 100644
+--- a/src/bridge/index.ts
++++ b/src/bridge/index.ts
+@@ -345,7 +345,7 @@ function createQuestionPreToolUseHook(input: {
+   markWaitingOnHostInput: (toolUseId: string) => void;
+   clearWaitingOnHostInput: (toolUseId: string) => void;
+ }): HookCallback {
+-  return async (hookInput, toolUseID): Promise<HookJSONOutput> => {
++  return async (hookInput, toolUseID, options): Promise<HookJSONOutput> => {
+     if (
+       hookInput.hook_event_name !== 'PreToolUse' ||
+       hookInput.tool_name !== 'AskUserQuestion'
+@@ -375,22 +375,44 @@ function createQuestionPreToolUseHook(input: {
+ 
+     const questionKey = claudeCodeQuestionKey(nativeInput);
+     input.markWaitingOnHostInput(toolCallId);
+-    const result = await input.turn
+-      .requestToolResult({
+-        toolCallId,
+-        matches: candidate => {
+-          const nativeRequest = candidate.toolResult?.providerOptions?.[
+-            'claude-code'
+-          ]?.nativeRequest as
+-            | Parameters<typeof claudeCodeQuestionKey>[0]
+-            | undefined;
+-          return (
+-            nativeRequest != null &&
+-            claudeCodeQuestionKey(nativeRequest) === questionKey
+-          );
++    /*
++     * Vgent patch. The CLI aborts the hook's signal when it stops waiting —
++     * the matcher's timeout, an interrupt, the query closing. Withdraw the
++     * request then, so an answer that arrives afterwards is dropped by the
++     * bridge instead of being buffered for some later identical question, and
++     * return at once: nothing reads this hook's output any more.
++     */
++    const signal = options?.signal;
++    let result: Awaited<ReturnType<BridgeTurn['requestToolResult']>>;
++    try {
++      result = await input.turn
++        .requestToolResult({
++          toolCallId,
++          matches: candidate => {
++            const nativeRequest = candidate.toolResult?.providerOptions?.[
++              'claude-code'
++            ]?.nativeRequest as
++              | Parameters<typeof claudeCodeQuestionKey>[0]
++              | undefined;
++            return (
++              nativeRequest != null &&
++              claudeCodeQuestionKey(nativeRequest) === questionKey
++            );
++          },
++          ...(signal != null ? { abortSignal: signal } : {}),
++        })
++        .finally(() => input.clearWaitingOnHostInput(toolCallId));
++    } catch (error) {
++      if (signal?.aborted !== true) throw error;
++      return {
++        hookSpecificOutput: {
++          hookEventName: 'PreToolUse',
++          permissionDecision: 'deny',
++          permissionDecisionReason:
++            'The question expired before the user answered it.',
+         },
+-      })
+-      .finally(() => input.clearWaitingOnHostInput(toolCallId));
++      };
++    }
+     const nativeResult = toClaudeCodeQuestionResult({
+       nativeInput,
+       output: result.output as Parameters<
+@@ -1180,6 +1202,15 @@ async function runTurn(start: StartMessage, turn: BridgeTurn): Promise<void> {
+ 
+       if (type === 'command_lifecycle') {
+         queryInput.handleLifecycle(msg);
++        // Vgent patch: when a steering message is taken up and finished.
++        emit({
++          type: 'raw',
++          rawValue: {
++            type: 'vgent-steer-lifecycle',
++            messageId: msg.command_uuid,
++            state: msg.state,
++          },
++        });
+       }
+ 
+       // Every SDK message carries the session id of the conversation it
+diff --git a/src/claude-code-harness.ts b/src/claude-code-harness.ts
+index 8a307a8c3d28f7d08479e03550d75f7be80ff4e7..862fb246a9809763ea228b9f123971cd6a84a629 100644
+--- a/src/claude-code-harness.ts
++++ b/src/claude-code-harness.ts
+@@ -19,6 +19,7 @@ import {
+   type HarnessV1Session,
+   type HarnessV1Skill,
+   type HarnessV1StreamPart,
++  type HarnessV1TurnSettings,
+   harnessStateDirectoryPath,
+   harnessSessionDataDirectoryPath,
+ } from '@ai-sdk/harness';
+@@ -56,6 +57,7 @@ import {
+   tool,
+   type Experimental_SandboxSession as SandboxSession,
+   type Experimental_SandboxProcess,
++  type ToolResultPart,
+ } from '@ai-sdk/provider-utils';
+ import { WebSocket } from 'ws';
+ import { z } from 'zod/v4';
+@@ -1148,6 +1150,12 @@ export function createClaudeCode(
+             isResume: true,
+             continueOnFirstPrompt: false,
+             rerunContinue: false,
++            // Vgent patch: the live bridge may hold a suspended turn this
++            // session continues; its hello says whether that turn is still
++            // running or already ended while no host was attached (a bridge
++            // that does not say is taken at its word that the turn is open).
++            bridgeTurnOpen:
++              bridgeHello?.state == null || bridgeHello.state === 'running',
+             bridgePort: coords.port,
+             bridgePrivateKey: coords.privateKey,
+             sandboxId,
+@@ -1327,6 +1335,9 @@ export function createClaudeCode(
+         continueOnFirstPrompt: respawnStrategy !== undefined,
+         ...(resumeSessionId ? { resumeSessionId } : {}),
+         rerunContinue: respawnStrategy === 'rerun',
++        // Vgent patch: a freshly spawned bridge runs no turn until it is sent
++        // a `start`.
++        bridgeTurnOpen: false,
+         ...(respawnStrategy === 'rerun'
+           ? {
+               deferredToolUseId: (
+@@ -1362,7 +1373,7 @@ export function createClaudeCode(
+  * be in place before the bridge is spawned without mutating the session
+  * workdir. Each file uses the YAML-frontmatter shape the CLI expects.
+  */
+-function createSession({
++export function createSession({
+   sessionId,
+   channel,
+   startId,
+@@ -1385,6 +1396,7 @@ function createSession({
+   continueOnFirstPrompt,
+   resumeSessionId,
+   rerunContinue,
++  bridgeTurnOpen: initialBridgeTurnOpen,
+   deferredToolUseId,
+   bridgePort,
+   bridgePrivateKey,
+@@ -1429,6 +1441,12 @@ function createSession({
+    */
+   resumeSessionId?: string;
+   rerunContinue: boolean;
++  /**
++   * Vgent patch: whether the bridge holds an open turn when the session is
++   * created: true when attaching to a live bridge whose turn still runs, false
++   * for a freshly spawned one.
++   */
++  bridgeTurnOpen: boolean;
+   /**
+    * Built-in tool call the previous bridge deferred while it waited for host
+    * approval. The respawned bridge resumes it once the host answers instead
+@@ -1470,6 +1488,102 @@ function createSession({
+   let lastClaudeSessionId = resumeSessionId;
+   let activeStartId = startId;
+ 
++  /*
++   * Vgent patch. Whether the bridge is running a turn that can still take a
++   * `tool-result` or `tool-approval-response` frame. A turn that paused for
++   * host input can end inside the bridge before the host answers — Claude Code
++   * gives up on a question after its hook timeout, an interrupt ends it — and
++   * a frame sent after that reaches no request, so the continuation would wait
++   * forever. Every `start` opens a turn; a turn's `finish` / `error` closes it
++   * (a turn paused for host input keeps its listeners, so it still sees the
++   * end), as do an abort this session sends and the channel closing.
++   */
++  let bridgeTurnOpen = initialBridgeTurnOpen;
++  channel.onClose(() => {
++    bridgeTurnOpen = false;
++  });
++
++  /*
++   * What each tool call and approval request of this session was about, from
++   * the events the turns forwarded, so an answer that arrives after its
++   * bridge turn ended can still be put to Claude in words.
++   */
++  const lateSubmissionContext: LateSubmissionContext = {
++    toolCalls: new Map(),
++    approvalToolCallIds: new Map(),
++  };
++  const recordToolRequest = (event: OutboundMessage): void => {
++    if (event.type === 'tool-call') {
++      lateSubmissionContext.toolCalls.set(event.toolCallId, {
++        toolName: event.nativeName ?? event.toolName,
++        input: event.input,
++        nativeRequest: event.providerMetadata?.['claude-code']?.nativeRequest,
++      });
++    } else if (event.type === 'tool-approval-request') {
++      lateSubmissionContext.approvalToolCallIds.set(
++        event.approvalId,
++        event.toolCallId,
++      );
++    }
++  };
++
++  /*
++   * The `start` frame for the turn that carries late answers: the same session
++   * and turn settings a prompt sends, in the conversation the ended turn
++   * belonged to.
++   */
++  const buildLateStart = ({
++    prompt,
++    turnOpts,
++  }: {
++    prompt: string;
++    turnOpts: LateStartSettings;
++  }): Extract<InboundMessage, { type: 'start' }> => ({
++    type: 'start' as const,
++    prompt,
++    tools: (turnOpts.tools ?? []).map(t => ({
++      name: t.name,
++      description: t.description,
++      inputSchema: t.inputSchema,
++    })),
++    ...(turnOpts.responseFormat == null
++      ? {}
++      : { responseFormat: turnOpts.responseFormat }),
++    ...(turnOpts.instructions ? { instructions: turnOpts.instructions } : {}),
++    model: turnOpts.model,
++    maxTurns,
++    ...(skillOverrides !== undefined ? { skillOverrides } : {}),
++    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
++    ...(additionalDirectories !== undefined
++      ? { additionalDirectories: [...additionalDirectories] }
++      : {}),
++    ...(strictMcpConfig !== undefined ? { strictMcpConfig } : {}),
++    ...(autoMode !== undefined ? { autoMode } : {}),
++    ...(questionTimeoutMs !== undefined ? { questionTimeoutMs } : {}),
++    ...(excludeDynamicSections !== undefined ? { excludeDynamicSections } : {}),
++    ...(agentProgressSummaries !== undefined ? { agentProgressSummaries } : {}),
++    ...(forwardSubagentText !== undefined ? { forwardSubagentText } : {}),
++    ...(env !== undefined ? { env } : {}),
++    thinking,
++    ...(effort !== undefined ? { effort } : {}),
++    ...(turnOpts.skills.length > 0
++      ? {
++          skills: turnOpts.skills.map(skill => skill.name),
++          readableSkillRoots: turnOpts.skills.map(
++            skill => `${sandboxHomeDir}/.claude/skills/${skill.name}`,
++          ),
++        }
++      : {}),
++    ...(mcpServers == null ? {} : { mcpServers }),
++    ...(toolHints == null ? {} : { toolHints }),
++    ...(permissionMode ? { permissionMode } : {}),
++    ...(builtinToolFiltering ? { builtinToolFiltering } : {}),
++    ...(debug ? { debug } : {}),
++    ...(lastClaudeSessionId
++      ? { resumeSessionId: lastClaudeSessionId }
++      : { continue: true }),
++  });
++
+   /*
+    * Wire the channel into one turn's worth of events and return the control
+    * surface. Shared by `doPromptTurn` (which sends a `start` afterwards) and
+@@ -1481,6 +1595,10 @@ function createSession({
+     emit: (event: HarnessV1StreamPart) => void;
+     abortSignal?: AbortSignal;
+     startId?: string;
++    /** Vgent patch: what a late `start` for this turn is built from. */
++    startOpts: LateStartSettings;
++    /** Vgent patch: the bridge turn this continues has already ended. */
++    late?: boolean;
+   }): {
+     control: HarnessV1PromptControl;
+     sendStart: (message: Extract<InboundMessage, { type: 'start' }>) => void;
+@@ -1598,6 +1716,90 @@ function createSession({
+         })
+       : undefined;
+ 
++    const sendStart = (
++      message: Extract<InboundMessage, { type: 'start' }>,
++    ): void => {
++      if (isSettled) return;
++      startCursor = Math.max(
++        channel.lastSeenEventId ?? 0,
++        getBridgeHello()?.lastSeq ?? 0,
++      );
++      pendingStart = { ...message, startId: expectedStartId };
++      startTimer = setTimeout(() => {
++        if (isSettled || pendingStart == null) return;
++        failStart(
++          new Error(
++            `claude-code bridge did not emit a turn event within ${turnStartTimeoutMs}ms.`,
++          ),
++        );
++      }, turnStartTimeoutMs);
++      startTimer.unref?.();
++      try {
++        sendPendingStart();
++        bridgeTurnOpen = true;
++      } catch (error) {
++        // The caller never receives control when the initial send throws.
++        // Consume its rejection and remove the timer and turn listeners.
++        void done.catch(() => {});
++        settleError(error);
++        throw error;
++      }
++    };
++
++    /*
++     * Vgent patch. Answers the bridge's current turn can no longer take: a
++     * continuation of a turn that already ended (`late`), or a result the
++     * bridge reported as expired. They go out as the prompt of a new `start`
++     * in the same conversation, and until that turn begins, a `finish` belongs
++     * to the turn that gave up on them (or to its replay after an attach) and
++     * must not end this one. The host submits right after this control is
++     * returned, so one macrotask batches every answer of the continuation.
++     */
++    const lateSubmissions: LateSubmission[] = [];
++    const sentToolResults = new Map<string, LateSubmission>();
++    const answeredToolCallIds = new Set<string>();
++    let holdFinish = turnOpts.late === true;
++    let lateStartSent = false;
++    let lateTurnStarted = false;
++    let lateFlushScheduled = false;
++    const sendLateStart = () => {
++      if (isSettled || lateStartSent || turnOpts.abortSignal?.aborted) return;
++      lateStartSent = true;
++      // The new turn has its own start id: events the bridge still tags with
++      // the ended turn's id no longer belong to this one.
++      expectedStartId = generateId();
++      activeStartId = expectedStartId;
++      try {
++        pendingResumeFlag = false;
++        sendStart(
++          buildLateStart({
++            prompt: renderLateSubmissions({
++              submissions: lateSubmissions.splice(0),
++              context: lateSubmissionContext,
++            }),
++            turnOpts: turnOpts.startOpts,
++          }),
++        );
++      } catch (err) {
++        // A timer callback: a throw here would escape as uncaught.
++        settleError(err);
++      }
++    };
++    const collectLate = (submission: LateSubmission) => {
++      lateSubmissions.push(submission);
++      if (lateFlushScheduled) return;
++      lateFlushScheduled = true;
++      setTimeout(sendLateStart, 0);
++    };
++    const onExpiredToolResult = (toolCallId: string) => {
++      const submission = sentToolResults.get(toolCallId);
++      if (submission == null || lateStartSent) return;
++      sentToolResults.delete(toolCallId);
++      lateSubmissions.push(submission);
++      holdFinish = true;
++      if (!bridgeTurnOpen) sendLateStart();
++    };
++
+     const eventTypes = [
+       'stream-start',
+       'text-start',
+@@ -1620,6 +1822,34 @@ function createSession({
+       unsubs.push(
+         channel.on(type, msg => {
+           if (!belongsToTurn(msg)) return;
++          const rawValue =
++            msg.type === 'raw'
++              ? (msg.rawValue as { type?: unknown; toolCallId?: unknown })
++              : undefined;
++          if (
++            rawValue?.type === 'vgent-tool-result-expired' &&
++            typeof rawValue.toolCallId === 'string'
++          ) {
++            onExpiredToolResult(rawValue.toolCallId);
++            return;
++          }
++          if (msg.type === 'stream-start' && lateStartSent) {
++            lateTurnStarted = true;
++          }
++          // The ended turn's own error result for a question the host has
++          // since answered would overwrite that answer. After an attach the
++          // replay can arrive before the answer is submitted, so any question
++          // result of the ended turn counts: none of them carries the answer.
++          if (
++            msg.type === 'tool-result' &&
++            holdFinish &&
++            !lateTurnStarted &&
++            (answeredToolCallIds.has(msg.toolCallId) ||
++              msg.toolName === 'askUserQuestions')
++          ) {
++            return;
++          }
++          recordToolRequest(msg);
+           forward(msg);
+         }),
+       );
+@@ -1627,6 +1857,7 @@ function createSession({
+     unsubs.push(
+       channel.on('finish', msg => {
+         if (!belongsToTurn(msg)) return;
++        bridgeTurnOpen = false;
+         const metadata = (
+           msg as {
+             harnessMetadata?: { 'claude-code'?: { sessionId?: unknown } };
+@@ -1635,6 +1866,10 @@ function createSession({
+         if (typeof metadata === 'string' && metadata.length > 0) {
+           lastClaudeSessionId = metadata;
+         }
++        if (holdFinish && !lateTurnStarted) {
++          if (lateSubmissions.length > 0) sendLateStart();
++          return;
++        }
+         forward(msg);
+         settleSuccess();
+       }),
+@@ -1642,6 +1877,7 @@ function createSession({
+     unsubs.push(
+       channel.on('error', msg => {
+         if (!belongsToTurn(msg)) return;
++        bridgeTurnOpen = false;
+         forward(msg);
+         settleError(msg.error);
+       }),
+@@ -1666,12 +1902,16 @@ function createSession({
+       );
+     };
+     channel.onClose(onClose);
++    // Vgent patch: a channel that closed before this turn was wired never
++    // calls back.
++    if (channel.isClosed()) onClose();
+ 
+     const onAbort = () => {
+       if (isSettled) return;
+       try {
+         channel.send({ type: 'abort' });
+       } catch {}
++      bridgeTurnOpen = false;
+       settleError(
+         turnOpts.abortSignal?.reason ??
+           new DOMException('Aborted', 'AbortError'),
+@@ -1689,6 +1929,11 @@ function createSession({
+ 
+     const control: HarnessV1PromptControl = {
+       submitToolResult: async input => {
++        answeredToolCallIds.add(input.toolCallId);
++        if (turnOpts.late === true && !lateStartSent) {
++          collectLate({ type: 'tool-result', ...input });
++          return;
++        }
+         channel.send({
+           type: 'tool-result',
+           toolCallId: input.toolCallId,
+@@ -1698,8 +1943,16 @@ function createSession({
+             ? { toolResult: input.toolResult }
+             : {}),
+         });
++        sentToolResults.set(input.toolCallId, {
++          type: 'tool-result',
++          ...input,
++        });
+       },
+       submitToolApproval: async input => {
++        if (turnOpts.late === true && !lateStartSent) {
++          collectLate({ type: 'tool-approval', ...input });
++          return;
++        }
+         channel.send({
+           type: 'tool-approval-response',
+           approvalId: input.approvalId,
+@@ -1710,50 +1963,23 @@ function createSession({
+       ...(userMessageSubmitter == null
+         ? {}
+         : {
+-            submitUserMessage: async (text: string) => {
+-              await userMessageSubmitter.submit(text);
++            submitUserMessage: async (text: string, messageId?: string) => {
++              await userMessageSubmitter.submit(text, messageId);
+             },
+           }),
+       done,
+     };
+-    return {
+-      control,
+-      sendStart: message => {
+-        if (isSettled) return;
+-        startCursor = Math.max(
+-          channel.lastSeenEventId ?? 0,
+-          getBridgeHello()?.lastSeq ?? 0,
+-        );
+-        pendingStart = { ...message, startId: expectedStartId };
+-        startTimer = setTimeout(() => {
+-          if (isSettled || pendingStart == null) return;
+-          failStart(
+-            new Error(
+-              `claude-code bridge did not emit a turn event within ${turnStartTimeoutMs}ms.`,
+-            ),
+-          );
+-        }, turnStartTimeoutMs);
+-        startTimer.unref?.();
+-        try {
+-          sendPendingStart();
+-        } catch (error) {
+-          // The caller never receives control when the initial send throws.
+-          // Consume its rejection and remove the timer and turn listeners.
+-          void done.catch(() => {});
+-          settleError(error);
+-          throw error;
+-        }
+-      },
+-    };
++    return { control, sendStart };
+   };
+ 
+-  const prepareTurn = async (turnOpts: {
+-    responseFormat?: HarnessV1ResponseFormat;
+-    skills: ReadonlyArray<HarnessV1Skill>;
+-    emit: (event: HarnessV1StreamPart) => void;
+-    abortSignal?: AbortSignal;
+-    startId?: string;
+-  }): Promise<ReturnType<typeof wireTurn>> => {
++  const prepareTurn = async (
++    turnOpts: LateStartSettings & {
++      emit: (event: HarnessV1StreamPart) => void;
++      abortSignal?: AbortSignal;
++      startId?: string;
++    },
++    { late = false }: { late?: boolean } = {},
++  ): Promise<ReturnType<typeof wireTurn>> => {
+     if (
+       turnOpts.responseFormat?.type === 'json' &&
+       turnOpts.responseFormat.schema == null
+@@ -1780,6 +2006,8 @@ function createSession({
+       emit: turnOpts.emit,
+       abortSignal: turnOpts.abortSignal,
+       startId: turnOpts.startId,
++      startOpts: turnOpts,
++      late,
+     });
+   };
+ 
+@@ -1865,10 +2093,21 @@ function createSession({
+       return control;
+     },
+     doContinueTurn: async continueOpts => {
+-      const { control, sendStart } = await prepareTurn({
+-        ...continueOpts,
+-        startId: rerunContinue ? generateId() : activeStartId,
+-      });
++      // Vgent patch. Decided before wiring: an attach may replay the ended
++      // turn's `finish` to the listeners as soon as they subscribe. A closed
++      // channel takes no `start` either, so its submissions fail as frames.
++      // The bridge turn this continuation answers is then already over (see
++      // `bridgeTurnOpen`), so its answers cannot go in as frames: `wireTurn`
++      // collects them and puts them to Claude in a new turn of the same
++      // conversation.
++      const late = !rerunContinue && !bridgeTurnOpen && !channel.isClosed();
++      const { control, sendStart } = await prepareTurn(
++        {
++          ...continueOpts,
++          startId: rerunContinue ? generateId() : activeStartId,
++        },
++        { late },
++      );
+ 
+       /*
+        * attach / replay: the still-running (or disk-replayed) turn streams into
+@@ -2157,3 +2396,249 @@ function createSession({
+     },
+   };
+ }
++
++/** Vgent patch: the turn settings a late `start` is built from. */
++type LateStartSettings = HarnessV1TurnSettings & {
++  responseFormat?: HarnessV1ResponseFormat;
++};
++
++/** An answer the host submitted for a bridge turn that had already ended. */
++type LateSubmission =
++  | {
++      type: 'tool-result';
++      toolCallId: string;
++      output: unknown;
++      isError?: boolean;
++      toolResult?: ToolResultPart;
++    }
++  | {
++      type: 'tool-approval';
++      approvalId: string;
++      approved: boolean;
++      reason?: string;
++    };
++
++type LateSubmissionContext = {
++  /**
++   * Tool calls by id: the runtime's name for the tool, its input, and the
++   * native AskUserQuestion request when it was one.
++   */
++  toolCalls: Map<
++    string,
++    { toolName: string; input: string; nativeRequest?: unknown }
++  >;
++  /** The tool call each approval request was about. */
++  approvalToolCallIds: Map<string, string>;
++};
++
++/*
++ * The user message that hands Claude the answers its ended turn never
++ * received. It is read by the model, so the framing is English; what the user
++ * wrote goes in verbatim.
++ */
++function renderLateSubmissions({
++  submissions,
++  context,
++}: {
++  submissions: readonly LateSubmission[];
++  context: LateSubmissionContext;
++}): string {
++  return submissions
++    .map(submission =>
++      submission.type === 'tool-approval'
++        ? renderLateApproval({ submission, context })
++        : renderLateToolResult({ submission, context }),
++    )
++    .join('\n\n');
++}
++
++function renderLateApproval({
++  submission,
++  context,
++}: {
++  submission: Extract<LateSubmission, { type: 'tool-approval' }>;
++  context: LateSubmissionContext;
++}): string {
++  const toolCallId = context.approvalToolCallIds.get(submission.approvalId);
++  const toolName =
++    toolCallId == null ? undefined : context.toolCalls.get(toolCallId)?.toolName;
++  const request =
++    toolName == null
++      ? 'your earlier tool request'
++      : `your earlier ${toolName} request`;
++  const reason = submission.reason?.trim()
++    ? ` (${submission.reason.trim()})`
++    : '';
++  return submission.approved
++    ? `The user approved ${request}${reason} after that turn had ended. Run it again if it is still needed.`
++    : `The user denied ${request}${reason} after that turn had ended.`;
++}
++
++function renderLateToolResult({
++  submission,
++  context,
++}: {
++  submission: Extract<LateSubmission, { type: 'tool-result' }>;
++  context: LateSubmissionContext;
++}): string {
++  const recorded = context.toolCalls.get(submission.toolCallId);
++  const toolName = recorded?.toolName ?? submission.toolResult?.toolName;
++  const nativeRequest =
++    submission.toolResult?.providerOptions?.['claude-code']?.nativeRequest ??
++    recorded?.nativeRequest;
++  const isQuestion =
++    nativeRequest != null ||
++    toolName === 'AskUserQuestion' ||
++    toolName === 'askUserQuestions';
++  if (isQuestion && !submission.isError) {
++    const questions = toLateQuestions(
++      nativeRequest ?? parseLateJson(recorded?.input),
++    );
++    const answers =
++      questions == null
++        ? undefined
++        : renderLateAnswers({ questions, output: submission.output });
++    if (answers != null) return answers;
++  }
++
++  const call =
++    toolName == null ? 'your earlier tool call' : `your earlier ${toolName} call`;
++  const output = submission.output as
++    | { type?: unknown; reason?: unknown }
++    | null
++    | undefined;
++  if (output?.type === 'execution-denied') {
++    const reason =
++      typeof output.reason === 'string' && output.reason.trim()
++        ? ` (${output.reason.trim()})`
++        : '';
++    return `The user denied ${call}${reason} after that turn had ended.`;
++  }
++  return `The result of ${call} arrived after that turn had ended${
++    submission.isError ? ' (the call failed)' : ''
++  }:\n${stringifyLateOutput(submission.output)}`;
++}
++
++type LateQuestion = {
++  question: string;
++  labels: string[];
++  multiSelect: boolean;
++};
++
++/*
++ * Questions from either the native AskUserQuestion request or the canonical
++ * `askUserQuestions` input. Answer and option ids are positional in both
++ * (`question-N`, `option-M`), as `toHarnessQuestionsInput` assigns them.
++ */
++function toLateQuestions(source: unknown): LateQuestion[] | undefined {
++  const questions = (source as { questions?: unknown } | null | undefined)
++    ?.questions;
++  if (!Array.isArray(questions) || questions.length === 0) return undefined;
++  return questions.map(entry => {
++    const question = (entry ?? {}) as {
++      question?: unknown;
++      options?: unknown;
++      multiSelect?: unknown;
++      allowMultiple?: unknown;
++    };
++    return {
++      question: typeof question.question === 'string' ? question.question : '',
++      labels: Array.isArray(question.options)
++        ? question.options.map(option => {
++            const label = (option as { label?: unknown } | null)?.label;
++            return typeof label === 'string' ? label : '';
++          })
++        : [],
++      multiSelect:
++        question.multiSelect === true || question.allowMultiple === true,
++    };
++  });
++}
++
++function renderLateAnswers({
++  questions,
++  output,
++}: {
++  questions: readonly LateQuestion[];
++  output: unknown;
++}): string | undefined {
++  const { action, answers } = (output ?? {}) as {
++    action?: unknown;
++    answers?: unknown;
++  };
++  if (action === 'declined' || action === 'cancelled') {
++    return 'The user declined to answer your earlier questions.';
++  }
++  if (action !== 'answered' && action !== 'partially-answered') {
++    return undefined;
++  }
++  const answerMap =
++    answers != null && typeof answers === 'object'
++      ? (answers as Record<string, unknown>)
++      : {};
++  const answered: string[] = [];
++  const unanswered: string[] = [];
++  questions.forEach((question, index) => {
++    const answer = toLateAnswerText({
++      question,
++      answer: answerMap[`question-${index + 1}`],
++    });
++    if (answer == null) {
++      unanswered.push(question.question);
++    } else {
++      answered.push(`- ${question.question}: ${answer}`);
++    }
++  });
++  if (answered.length === 0) {
++    return 'The user did not answer any of the questions from your earlier AskUserQuestion call.';
++  }
++  return [
++    'The user answered the questions from your earlier AskUserQuestion call after that call had timed out:',
++    ...answered,
++    ...(unanswered.length > 0
++      ? [`The user left these questions unanswered: ${unanswered.join('; ')}`]
++      : []),
++  ].join('\n');
++}
++
++/** Mirrors `toClaudeCodeAnswer` in the bridge: free-form text wins over options. */
++function toLateAnswerText({
++  question,
++  answer,
++}: {
++  question: LateQuestion;
++  answer: unknown;
++}): string | undefined {
++  if (answer == null || typeof answer !== 'object') return undefined;
++  const { optionIds, freeform } = answer as {
++    optionIds?: unknown;
++    freeform?: unknown;
++  };
++  if (typeof freeform === 'string' && freeform.trim() !== '') return freeform;
++  const labels = (Array.isArray(optionIds) ? optionIds : []).flatMap(id => {
++    if (typeof id !== 'string' || !id.startsWith('option-')) return [];
++    const index = Number(id.slice('option-'.length)) - 1;
++    const label = Number.isInteger(index) ? question.labels[index] : undefined;
++    return label ? [label] : [];
++  });
++  const text = question.multiSelect ? labels.join(', ') : labels[0];
++  return text ? text : undefined;
++}
++
++function parseLateJson(text: string | undefined): unknown {
++  if (text == null) return undefined;
++  try {
++    return JSON.parse(text);
++  } catch {
++    return undefined;
++  }
++}
++
++function stringifyLateOutput(output: unknown): string {
++  if (typeof output === 'string') return output;
++  try {
++    return JSON.stringify(output ?? null);
++  } catch {
++    return String(output);
++  }
++}
+diff --git a/src/index.ts b/src/index.ts
+index 509fe91d2fd162d53692a5880a7e6623f4f758c2..c841d6b8ba3cc126a5277265993c19cd20b02225 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -7,7 +7,10 @@ import { createClaudeCode } from './claude-code-harness';
+  */
+ export const claudeCode = createClaudeCode();
+ 
+-export { createClaudeCode } from './claude-code-harness';
++export {
++  createClaudeCode,
++  createSession as __createClaudeCodeSessionForTesting,
++} from './claude-code-harness';
+ export { VERSION } from './version';
+ export type { ClaudeCodeHarnessSettings } from './claude-code-harness';
+ export type { ClaudeCodeAuthenticationMode } from './claude-code-auth';

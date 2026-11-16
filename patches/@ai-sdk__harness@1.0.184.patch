@@ -1,0 +1,382 @@
+diff --git a/dist/agent/index.d.ts b/dist/agent/index.d.ts
+index 73f17cf6ad6bc4e5543d9c29bfee33c448c732f8..83451d8675e0765d7c8641cdd1d6059182d7513b 100644
+--- a/dist/agent/index.d.ts
++++ b/dist/agent/index.d.ts
+@@ -363,7 +363,7 @@ type HarnessV1PromptControl = {
+    * Inject a fresh user message into a turn that is still in flight.
+    * Supported only by runtimes that accept interactive input.
+    */
+-  submitUserMessage?(text: string): PromiseLike<void>;
++  submitUserMessage?(text: string, messageId?: string): PromiseLike<void>;
+   /**
+    * Resolves when the adapter has finished the turn (success or failure).
+    * Rejects with the underlying error when the turn fails.
+@@ -1775,7 +1775,7 @@ export declare class HarnessAgentSession {
+    * The runtime accepts the message for its next safe input boundary. Output
+    * caused by the message remains part of the active turn's result stream.
+    */
+-  experimental_steerTurn(text: string): Promise<void>;
++  experimental_steerTurn(text: string, messageId?: string): Promise<void>;
+   /**
+    * Park the session, returning a payload the caller can persist and later
+    * pass to `agent.createSession({ sessionId, resumeFrom })` to reconnect.
+@@ -2005,6 +2005,7 @@ export declare class HarnessAgent<THarness extends HarnessAgentAdapter<any> = Ha
+   experimental_steer(options: {
+     session: HarnessAgentSession;
+     text: string;
++    messageId?: string;
+   }): Promise<void>;
+   private _startPromptTurn;
+   private _startContinueTurn;
+diff --git a/dist/agent/index.js b/dist/agent/index.js
+index 36a3d8673f3ae90d46161b61682b1cab97128951..21c0a490c3444024dd6da32b2b2199a4aad92bae 100644
+--- a/dist/agent/index.js
++++ b/dist/agent/index.js
+@@ -3022,7 +3022,7 @@ var HarnessAgentSession = class {
+ 	* The runtime accepts the message for its next safe input boundary. Output
+ 	* caused by the message remains part of the active turn's result stream.
+ 	*/
+-	async experimental_steerTurn(text) {
++	async experimental_steerTurn(text, messageId) {
+ 		this.requireReusableSession();
+ 		const activePromptControl = this.activePromptControl;
+ 		if (this.turnState !== "running" || this.suspendedTurnState != null || activePromptControl == null) throw new Error(`Harness session ${this.sessionId} has no running turn to steer.`);
+@@ -3032,7 +3032,7 @@ var HarnessAgentSession = class {
+ 			message: `Harness '${this.harness.harnessId}' does not support steering active turns.`,
+ 			harnessId: this.harness.harnessId
+ 		});
+-		await control.submitUserMessage(text);
++		await control.submitUserMessage(text, messageId);
+ 	}
+ 	/**
+ 	* Park the session, returning a payload the caller can persist and later
+@@ -4325,7 +4325,7 @@ var HarnessAgent = class {
+ 	* the current turn's stream.
+ 	*/
+ 	async experimental_steer(options) {
+-		await options.session.experimental_steerTurn(options.text);
++		await options.session.experimental_steerTurn(options.text, options.messageId);
+ 	}
+ 	async _startPromptTurn(input) {
+ 		const turnInput = await this._preparePromptTurnInput(input.options);
+@@ -5013,4 +5013,3 @@ function createTraceTreeReporter(options = {}) {
+ //#endregion
+ export { HarnessAgent, HarnessAgentSession, HarnessCapabilityUnsupportedError, HarnessError, HarnessSandboxAuthenticationError, collectHarnessAgentToolApprovalContinuations, collectHarnessAgentToolResultContinuations, createFileReporter, createHarnessSandboxTemplate, createTraceTreeReporter, getHarnessErrorMessage, prepareHarnessSandboxTemplate, prepareSandboxForHarness, prewarmHarness };
+ 
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/dist/bridge/index.d.ts b/dist/bridge/index.d.ts
+index f90cee847dfcf3934d32a2768744dae7bcc59c06..6ae7804bf970c3d698a1707a9e15191571c5a377 100644
+--- a/dist/bridge/index.d.ts
++++ b/dist/bridge/index.d.ts
+@@ -106,6 +106,11 @@ export interface BridgeTurn {
+    * Register interest in a host-executed tool result and resolve when the
+    * matching `tool-result` arrives. The adapter emits the `tool-call` event
+    * itself (via {@link emit}) using the same `toolCallId`.
++   *
++   * When `abortSignal` aborts before the result arrives, the request is
++   * withdrawn: the promise rejects with the signal's reason, and a result that
++   * arrives for this `toolCallId` later is dropped rather than buffered or
++   * handed to another request's `matches`.
+    */
+   requestToolResult(input: string | {
+     toolCallId: string;
+@@ -114,6 +119,7 @@ export interface BridgeTurn {
+       isError?: boolean;
+       toolResult?: ToolResultPart;
+     }) => boolean;
++    abortSignal?: AbortSignal;
+   }): Promise<{
+     output: unknown;
+     isError?: boolean;
+diff --git a/dist/bridge/index.js b/dist/bridge/index.js
+index a06396454d9d91cdfc82c5a54eaea51aac6f7ea8..ae315f99bca52932f4c91c5a6a2251da199735b2 100644
+--- a/dist/bridge/index.js
++++ b/dist/bridge/index.js
+@@ -467,6 +467,8 @@ async function runBridge(options) {
+ 	}
+ 	const pendingToolResults = /* @__PURE__ */ new Map();
+ 	const bufferedToolResults = [];
++	// Vgent patch: tool calls whose request was withdrawn before a result arrived.
++	const expiredToolCallIds = /* @__PURE__ */ new Set();
+ 	const pendingToolApprovals = /* @__PURE__ */ new Map();
+ 	const writeBridgeMeta = async (state) => {
+ 		try {
+@@ -611,11 +613,27 @@ async function runBridge(options) {
+ 						const request = typeof requestInput === "string" ? { toolCallId: requestInput } : requestInput;
+ 						const bufferedIndex = bufferedToolResults.findIndex((buffered) => buffered.toolCallId === request.toolCallId || request.matches?.(buffered.result) === true);
+ 						if (bufferedIndex >= 0) return Promise.resolve(bufferedToolResults.splice(bufferedIndex, 1)[0].result);
+-						return new Promise((resolve) => {
+-							pendingToolResults.set(request.toolCallId, {
+-								resolve,
++						const { abortSignal } = request;
++						if (abortSignal?.aborted) {
++							expiredToolCallIds.add(request.toolCallId);
++							return Promise.reject(abortSignal.reason);
++						}
++						return new Promise((resolve, reject) => {
++							const onAbort = () => {
++								if (pendingToolResults.get(request.toolCallId) !== pending) return;
++								pendingToolResults.delete(request.toolCallId);
++								expiredToolCallIds.add(request.toolCallId);
++								reject(abortSignal.reason);
++							};
++							const pending = {
++								resolve: (result) => {
++									abortSignal?.removeEventListener("abort", onAbort);
++									resolve(result);
++								},
+ 								matches: request.matches
+-							});
++							};
++							pendingToolResults.set(request.toolCallId, pending);
++							abortSignal?.addEventListener("abort", onAbort, { once: true });
+ 						});
+ 					},
+ 					requestToolApproval: (approvalId) => new Promise((resolve) => {
+@@ -661,6 +679,17 @@ async function runBridge(options) {
+ 				return;
+ 			}
+ 			case "tool-result": {
++				if (expiredToolCallIds.has(msg.toolCallId)) {
++					emitWarning({ message: `Dropped a tool result for ${msg.toolCallId}: its request was withdrawn before the result arrived.` });
++					emit({
++						type: "raw",
++						rawValue: {
++							type: "vgent-tool-result-expired",
++							toolCallId: msg.toolCallId
++						}
++					});
++					return;
++				}
+ 				const result = {
+ 					output: msg.output,
+ 					isError: msg.isError,
+@@ -868,4 +897,3 @@ function serialiseError(err) {
+ //#endregion
+ export { HarnessBridgeCapabilityUnsupportedError, convertHarnessToolModelOutput, isWriteProtectedPath, runBridge };
+ 
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 1995c04b10a8814a5d79830b61b2ff7ea8434c30..365e11bb803064c7f4ae134748ad895abbabb560 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -378,7 +378,7 @@ type HarnessV1PromptControl = {
+    * Inject a fresh user message into a turn that is still in flight.
+    * Supported only by runtimes that accept interactive input.
+    */
+-  submitUserMessage?(text: string): PromiseLike<void>;
++  submitUserMessage?(text: string, messageId?: string): PromiseLike<void>;
+   /**
+    * Resolves when the adapter has finished the turn (success or failure).
+    * Rejects with the underlying error when the turn fails.
+diff --git a/dist/utils/index.d.ts b/dist/utils/index.d.ts
+index a9065bad2e269520a20f8d38e064acf032717543..8b4f82862c38ae4664f3ff7912e285a3d4ae0b77 100644
+--- a/dist/utils/index.d.ts
++++ b/dist/utils/index.d.ts
+@@ -253,7 +253,7 @@ type Experimental_BridgeUserMessageResponse = {
+   };
+ };
+ type Experimental_BridgeUserMessageSubmitter = {
+-  submit(text: string): Promise<void>;
++  submit(text: string, messageId?: string): Promise<void>;
+   close(error?: unknown): void;
+ };
+ export declare function experimental_createBridgeUserMessageSubmitter(options: {
+diff --git a/dist/utils/index.js b/dist/utils/index.js
+index 900bc8bfd7d4fad262342eb5939062edab52ddca..6ae5539ab95f5b43d53bce461ba1823a8327f094 100644
+--- a/dist/utils/index.js
++++ b/dist/utils/index.js
+@@ -574,9 +574,9 @@ function experimental_createBridgeUserMessageSubmitter(options) {
+ 		for (const entry of pending.values()) send(entry.request);
+ 	});
+ 	return {
+-		submit: (text) => {
++		submit: (text, suppliedMessageId) => {
+ 			if (closed) return Promise.reject(/* @__PURE__ */ new Error("The bridge turn is no longer accepting user messages."));
+-			const messageId = crypto.randomUUID();
++			const messageId = suppliedMessageId ?? crypto.randomUUID();
+ 			const request = {
+ 				type: "user-message",
+ 				messageId,
+@@ -2836,4 +2836,3 @@ function encodeHarnessPathSegment(value) {
+ //#endregion
+ export { BRIDGE_AUTH_PUBLIC_KEY_ENV, SandboxChannel, applyCredentialForwarding, classifyDiskLog, convertHarnessToolModelOutput, createBridgeAuthKeyPair, createBridgeErrorHandler, createBridgeStartupError, createBridgeWebSocketConnect, createCredentialRequestTransformation, createReadBridgeAsset, drainBridgeProcessStream, encodeHarnessPathSegment, experimental_createBridgeUserMessageSubmitter, extractHarnessPromptContent, formatBridgeError, forwardBridgeProcessStream, generateSandboxCredentialPlaceholder, getAiGatewayAuthFromEnv, getJwtExpiresAt, getRestrictedSandboxSession, harnessPromptContentSchema, isAccessTokenExpiringSoon, isHarnessAuthenticationEnvironment, isLinux, isMacOS, isSandboxCredentialPlaceholder, isSandboxWriteProtectedPath, isWindows, logBridgeError, markBridgeStarting, maskSandboxCredentials, normalizeHarnessToolModelOutput, parseJwtPayload, readLinuxSecretServicePassword, readMacOSKeychainPassword, readWindowsCredentialManagerPassword, refreshOAuthAccessToken, resolveBridgeEndpoint, resolveBridgePort, resolveSandboxCredentialEnvironment, resolveSandboxDefaultWorkingDirectory, resolveSandboxHomeDir, shellQuote, shouldResolveNativeSubscription, sleep, validateBridgeSandboxSettings, waitForBridgeReady, warnCredentialBrokeringUnavailable, warnMintBridgeTokenIgnored, writeInstructions, writeSkills };
+ 
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
+diff --git a/src/agent/harness-agent-session.ts b/src/agent/harness-agent-session.ts
+index cbb4e5f4f9fb6b0c61852c982924669971bf278c..563f92aed6258492766505f9453f33e3e81b5e1c 100644
+--- a/src/agent/harness-agent-session.ts
++++ b/src/agent/harness-agent-session.ts
+@@ -433,7 +433,7 @@ export class HarnessAgentSession {
+    * The runtime accepts the message for its next safe input boundary. Output
+    * caused by the message remains part of the active turn's result stream.
+    */
+-  async experimental_steerTurn(text: string): Promise<void> {
++  async experimental_steerTurn(text: string, messageId?: string): Promise<void> {
+     this.requireReusableSession();
+     const activePromptControl = this.activePromptControl;
+     if (
+@@ -467,7 +467,7 @@ export class HarnessAgentSession {
+       });
+     }
+ 
+-    await control.submitUserMessage(text);
++    await control.submitUserMessage(text, messageId);
+   }
+ 
+   /**
+diff --git a/src/agent/harness-agent.ts b/src/agent/harness-agent.ts
+index ce735e5c3a1183c5828efba041c64258450a1709..5ed744d31bf3471bd57051c47f0eae7c1370cf43 100644
+--- a/src/agent/harness-agent.ts
++++ b/src/agent/harness-agent.ts
+@@ -839,8 +839,9 @@ export class HarnessAgent<
+   async experimental_steer(options: {
+     session: HarnessAgentSession;
+     text: string;
++    messageId?: string;
+   }): Promise<void> {
+-    await options.session.experimental_steerTurn(options.text);
++    await options.session.experimental_steerTurn(options.text, options.messageId);
+   }
+ 
+   // ─── Internals ──────────────────────────────────────────────────────
+diff --git a/src/bridge/index.ts b/src/bridge/index.ts
+index ce9350ecddbe4be967e186cc86cbe978edb9acf8..22aa59fbccc7c5d736b10528af5e4d3454fb312a 100644
+--- a/src/bridge/index.ts
++++ b/src/bridge/index.ts
+@@ -253,6 +253,11 @@ export interface BridgeTurn {
+    * Register interest in a host-executed tool result and resolve when the
+    * matching `tool-result` arrives. The adapter emits the `tool-call` event
+    * itself (via {@link emit}) using the same `toolCallId`.
++   *
++   * When `abortSignal` aborts before the result arrives, the request is
++   * withdrawn: the promise rejects with the signal's reason, and a result that
++   * arrives for this `toolCallId` later is dropped rather than buffered or
++   * handed to another request's `matches`.
+    */
+   requestToolResult(
+     input:
+@@ -264,6 +269,7 @@ export interface BridgeTurn {
+             isError?: boolean;
+             toolResult?: ToolResultPart;
+           }) => boolean;
++          abortSignal?: AbortSignal;
+         },
+   ): Promise<{
+     output: unknown;
+@@ -578,6 +584,13 @@ export async function runBridge<TStart extends { type: 'start' }>(
+       toolResult?: ToolResultPart;
+     };
+   }> = [];
++  /*
++   * Tool calls whose request was withdrawn before a result arrived (the
++   * runtime stopped waiting for it). A result the host sends for one of them
++   * later has no reader: buffering it would leave it to answer some future
++   * request whose `matches` accepts it.
++   */
++  const expiredToolCallIds = new Set<string>();
+   const pendingToolApprovals = new Map<
+     string,
+     (response: { approved: boolean; reason?: string }) => void
+@@ -840,11 +853,33 @@ export async function runBridge<TStart extends { type: 'start' }>(
+                 bufferedToolResults.splice(bufferedIndex, 1)[0].result,
+               );
+             }
+-            return new Promise(resolve => {
+-              pendingToolResults.set(request.toolCallId, {
+-                resolve,
++            const { abortSignal } = request;
++            if (abortSignal?.aborted) {
++              expiredToolCallIds.add(request.toolCallId);
++              return Promise.reject(abortSignal.reason);
++            }
++            return new Promise((resolve, reject) => {
++              const onAbort = (): void => {
++                if (pendingToolResults.get(request.toolCallId) !== pending) {
++                  return;
++                }
++                pendingToolResults.delete(request.toolCallId);
++                expiredToolCallIds.add(request.toolCallId);
++                reject(abortSignal!.reason);
++              };
++              const pending = {
++                resolve: (result: {
++                  output: unknown;
++                  isError?: boolean;
++                  toolResult?: ToolResultPart;
++                }) => {
++                  abortSignal?.removeEventListener('abort', onAbort);
++                  resolve(result);
++                },
+                 matches: request.matches,
+-              });
++              };
++              pendingToolResults.set(request.toolCallId, pending);
++              abortSignal?.addEventListener('abort', onAbort, { once: true });
+             });
+           },
+           requestToolApproval: approvalId =>
+@@ -895,6 +930,18 @@ export async function runBridge<TStart extends { type: 'start' }>(
+         return;
+       }
+       case 'tool-result': {
++        if (expiredToolCallIds.has(msg.toolCallId)) {
++          emitWarning({
++            message: `Dropped a tool result for ${msg.toolCallId}: its request was withdrawn before the result arrived.`,
++          });
++          // The host still holds the answer; this tells it to send it as the
++          // next turn instead of waiting on a request that no longer exists.
++          emit({
++            type: 'raw',
++            rawValue: { type: 'vgent-tool-result-expired', toolCallId: msg.toolCallId },
++          });
++          return;
++        }
+         const result = {
+           output: msg.output,
+           isError: msg.isError,
+diff --git a/src/utils/bridge-user-message-submitter.ts b/src/utils/bridge-user-message-submitter.ts
+index 96737b2cab0d88f800e01d7b532b31d2d0a4621d..181c7f94dce799a9150a92c88221d1c4faea0669 100644
+--- a/src/utils/bridge-user-message-submitter.ts
++++ b/src/utils/bridge-user-message-submitter.ts
+@@ -12,7 +12,7 @@ export type Experimental_BridgeUserMessageResponse = {
+ };
+ 
+ export type Experimental_BridgeUserMessageSubmitter = {
+-  submit(text: string): Promise<void>;
++  submit(text: string, messageId?: string): Promise<void>;
+   close(error?: unknown): void;
+ };
+ 
+@@ -63,13 +63,13 @@ export function experimental_createBridgeUserMessageSubmitter(options: {
+   });
+ 
+   return {
+-    submit: text => {
++    submit: (text, suppliedMessageId) => {
+       if (closed) {
+         return Promise.reject(
+           new Error('The bridge turn is no longer accepting user messages.'),
+         );
+       }
+-      const messageId = crypto.randomUUID();
++      const messageId = suppliedMessageId ?? crypto.randomUUID();
+       const request: Experimental_BridgeUserMessageRequest = {
+         type: 'user-message',
+         messageId,
+diff --git a/src/v1/harness-v1-prompt-control.ts b/src/v1/harness-v1-prompt-control.ts
+index 8011681602c1410bf99b564651351449e7110971..b8acf2738fb1a8e17a356f9400a0662c57b6a1df 100644
+--- a/src/v1/harness-v1-prompt-control.ts
++++ b/src/v1/harness-v1-prompt-control.ts
+@@ -37,7 +37,7 @@ export type HarnessV1PromptControl = {
+    * Inject a fresh user message into a turn that is still in flight.
+    * Supported only by runtimes that accept interactive input.
+    */
+-  submitUserMessage?(text: string): PromiseLike<void>;
++  submitUserMessage?(text: string, messageId?: string): PromiseLike<void>;
+ 
+   /**
+    * Resolves when the adapter has finished the turn (success or failure).

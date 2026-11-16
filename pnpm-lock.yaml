@@ -6,18 +6,18 @@ settings:
 
 overrides:
   '@ai-sdk/harness-opencode>ws': 8.21.3
-  '@ai-sdk/provider-utils': 5.0.45
+  '@ai-sdk/provider-utils': 5.0.81
 
 patchedDependencies:
-  '@ai-sdk/harness-claude-code@1.0.125':
-    hash: 42c9dc2045ca88b06c710a961a77d4afeaf36c9b72b8f5cdeb0bba757b88e62a
-    path: patches/@ai-sdk__harness-claude-code@1.0.125.patch
-  '@ai-sdk/harness-opencode@1.0.123':
-    hash: ca9fd92b3db9ec8831eea7bec3da04089a73915a5b4246d7b9c03bdb25bc83d8
-    path: patches/@ai-sdk__harness-opencode@1.0.123.patch
-  '@ai-sdk/harness@1.0.121':
-    hash: 96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619
-    path: patches/@ai-sdk__harness@1.0.121.patch
+  '@ai-sdk/harness-claude-code@1.0.188':
+    hash: e9dab080bbdafe6db4b2831a284031a00534924186011abe94eb1efe02915691
+    path: patches/@ai-sdk__harness-claude-code@1.0.188.patch
+  '@ai-sdk/harness-opencode@1.0.187':
+    hash: 4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c
+    path: patches/@ai-sdk__harness-opencode@1.0.187.patch
+  '@ai-sdk/harness@1.0.184':
+    hash: 45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a
+    path: patches/@ai-sdk__harness@1.0.184.patch
 
 importers:
 
@@ -39,8 +39,8 @@ importers:
   apps/cli:
     dependencies:
       '@ai-sdk/tui':
-        specifier: 1.0.112
-        version: 1.0.112(zod@4.6.7)
+        specifier: 1.0.174
+        version: 1.0.174(zod@4.6.7)
       '@vgent/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -48,8 +48,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/engines
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
 
   apps/desktop:
     devDependencies:
@@ -60,8 +60,8 @@ importers:
   apps/web:
     dependencies:
       '@ai-sdk/react':
-        specifier: 4.0.114
-        version: 4.0.114(react@19.3.1)(zod@4.6.7)
+        specifier: 4.0.177
+        version: 4.0.177(react@19.3.1)(zod@4.6.7)
       '@radix-ui/react-use-controllable-state':
         specifier: 1.2.6
         version: 1.2.6(@types/react@19.3.0)(react@19.3.1)
@@ -84,8 +84,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
@@ -151,8 +151,8 @@ importers:
   packages/engine:
     dependencies:
       '@ai-sdk/mcp':
-        specifier: 2.0.55
-        version: 2.0.55(zod@4.6.7)
+        specifier: 2.0.99
+        version: 2.0.99(zod@4.6.7)
       '@vgent/lifeline':
         specifier: workspace:*
         version: link:../lifeline
@@ -163,8 +163,8 @@ importers:
         specifier: workspace:*
         version: link:../tools
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -172,14 +172,14 @@ importers:
   packages/engines:
     dependencies:
       '@ai-sdk/harness':
-        specifier: 1.0.121
-        version: 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        specifier: 1.0.184
+        version: 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@ai-sdk/harness-claude-code':
-        specifier: 1.0.125
-        version: 1.0.125(patch_hash=42c9dc2045ca88b06c710a961a77d4afeaf36c9b72b8f5cdeb0bba757b88e62a)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
+        specifier: 1.0.188
+        version: 1.0.188(patch_hash=e9dab080bbdafe6db4b2831a284031a00534924186011abe94eb1efe02915691)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
       '@ai-sdk/harness-opencode':
-        specifier: 1.0.123
-        version: 1.0.123(patch_hash=ca9fd92b3db9ec8831eea7bec3da04089a73915a5b4246d7b9c03bdb25bc83d8)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
+        specifier: 1.0.187
+        version: 1.0.187(patch_hash=4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)
       '@vgent/engine':
         specifier: workspace:*
         version: link:../engine
@@ -187,73 +187,73 @@ importers:
         specifier: workspace:*
         version: link:../sandbox-local
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
 
   packages/lifeline: {}
 
   packages/providers:
     dependencies:
       '@ai-sdk/amazon-bedrock':
-        specifier: 5.0.86
-        version: 5.0.86(zod@4.6.7)
+        specifier: 5.0.142
+        version: 5.0.142(zod@4.6.7)
       '@ai-sdk/anthropic':
-        specifier: 4.0.56
-        version: 4.0.56(zod@4.6.7)
+        specifier: 4.0.105
+        version: 4.0.105(zod@4.6.7)
       '@ai-sdk/azure':
-        specifier: 4.0.73
-        version: 4.0.73(zod@4.6.7)
+        specifier: 4.0.126
+        version: 4.0.126(zod@4.6.7)
       '@ai-sdk/cerebras':
-        specifier: 3.0.51
-        version: 3.0.51(zod@4.6.7)
+        specifier: 3.0.93
+        version: 3.0.93(zod@4.6.7)
       '@ai-sdk/cohere':
-        specifier: 4.0.44
-        version: 4.0.44(zod@4.6.7)
+        specifier: 4.0.84
+        version: 4.0.84(zod@4.6.7)
       '@ai-sdk/deepinfra':
-        specifier: 3.0.51
-        version: 3.0.51(zod@4.6.7)
+        specifier: 3.0.93
+        version: 3.0.93(zod@4.6.7)
       '@ai-sdk/google':
-        specifier: 4.0.74
-        version: 4.0.74(zod@4.6.7)
+        specifier: 4.0.121
+        version: 4.0.121(zod@4.6.7)
       '@ai-sdk/groq':
-        specifier: 4.0.44
-        version: 4.0.44(zod@4.6.7)
+        specifier: 4.0.84
+        version: 4.0.84(zod@4.6.7)
       '@ai-sdk/harness':
-        specifier: 1.0.121
-        version: 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        specifier: 1.0.184
+        version: 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@ai-sdk/mistral':
-        specifier: 4.0.46
-        version: 4.0.46(zod@4.6.7)
+        specifier: 4.0.87
+        version: 4.0.87(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: 4.0.69
-        version: 4.0.69(zod@4.6.7)
+        specifier: 4.0.118
+        version: 4.0.118(zod@4.6.7)
       '@ai-sdk/openai-compatible':
-        specifier: 3.0.51
-        version: 3.0.51(zod@4.6.7)
+        specifier: 3.0.92
+        version: 3.0.92(zod@4.6.7)
       '@ai-sdk/perplexity':
-        specifier: 4.0.46
-        version: 4.0.46(zod@4.6.7)
+        specifier: 5.0.35
+        version: 5.0.35(zod@4.6.7)
       '@ai-sdk/provider-utils':
-        specifier: 5.0.45
-        version: 5.0.45(zod@4.6.7)
+        specifier: 5.0.81
+        version: 5.0.81(zod@4.6.7)
       '@ai-sdk/togetherai':
-        specifier: 3.0.52
-        version: 3.0.52(zod@4.6.7)
+        specifier: 3.0.94
+        version: 3.0.94(zod@4.6.7)
       '@ai-sdk/xai':
-        specifier: 5.0.2
-        version: 5.0.2(zod@4.6.7)
+        specifier: 5.0.46
+        version: 5.0.46(zod@4.6.7)
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
 
   packages/sandbox-local:
     dependencies:
       '@ai-sdk/harness':
-        specifier: 1.0.121
-        version: 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        specifier: 1.0.184
+        version: 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@ai-sdk/provider-utils':
-        specifier: 5.0.45
-        version: 5.0.45(zod@4.6.7)
+        specifier: 5.0.81
+        version: 5.0.81(zod@4.6.7)
       '@vgent/lifeline':
         specifier: workspace:*
         version: link:../lifeline
@@ -261,8 +261,8 @@ importers:
   packages/server:
     dependencies:
       '@ai-sdk/harness':
-        specifier: 1.0.121
-        version: 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        specifier: 1.0.184
+        version: 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       '@earendil-works/chord':
         specifier: 1.5.2
         version: 1.5.2(esbuild@0.28.2)
@@ -318,8 +318,8 @@ importers:
         specifier: workspace:*
         version: link:../tools
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -330,101 +330,101 @@ importers:
   packages/tools:
     dependencies:
       '@ai-sdk/provider':
-        specifier: 4.0.17
-        version: 4.0.17
+        specifier: 4.0.38
+        version: 4.0.38
       '@ai-sdk/provider-utils':
-        specifier: 5.0.45
-        version: 5.0.45(zod@4.6.7)
+        specifier: 5.0.81
+        version: 5.0.81(zod@4.6.7)
       '@vgent/lifeline':
         specifier: workspace:*
         version: link:../lifeline
       ai:
-        specifier: 7.0.111
-        version: 7.0.111(zod@4.6.7)
+        specifier: 7.0.173
+        version: 7.0.173(zod@4.6.7)
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@ai-sdk/sandbox-just-bash':
-        specifier: 1.0.121
-        version: 1.0.121(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        specifier: 1.0.184
+        version: 1.0.184(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
 
 packages:
 
-  '@ai-sdk/amazon-bedrock@5.0.86':
-    resolution: {integrity: sha512-u8TsazwmYcmCu/lNhraLmZ4vD74a9lZi6GvoQcBTIARUgltDrOMp9VEZ/OSNSlBplL4s8JFIVMMczgEA3t1q9A==}
+  '@ai-sdk/amazon-bedrock@5.0.142':
+    resolution: {integrity: sha512-eOwZ14N8XmamP6hZPirRen+xS1F5563MIPBz8RiQiV/bbcxZvEepQKPe85QeKDm+NwiBVrCXEFS6dtB08vjjJQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/anthropic@4.0.56':
-    resolution: {integrity: sha512-rpz9LepVvjCs0YXWN/I5DLNAK/SbaA8g2sMTS1iyWQyH7Vsjqeonc3A7WbZiM6bfhNtrGO6irhvkDjL/xWpE1w==}
+  '@ai-sdk/anthropic@4.0.105':
+    resolution: {integrity: sha512-i6kmv6y+FGTBxOPtLRrb5I+92WcFFGubhd33CD0JeaSyFOnLJ8my4a9olkAgyR9fACHMzxFBmoEHd0uO4i72bA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/azure@4.0.73':
-    resolution: {integrity: sha512-yqUXt1ngmcau0Lb7ovlAlRzkITOTLAXeb8LT1bSBUpfITZefWwyzGr5mIrtcTEXUO0nf1br2FEJCOvr58V9g3Q==}
+  '@ai-sdk/azure@4.0.126':
+    resolution: {integrity: sha512-/oz8M5iI7JYodcGEsSL5DZpq/H9voER4HMqstdu2xJMaLyOZ5mLJL+VXuNckK96IQ6tl/FCDnm9HyjjEjdyg2A==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/cerebras@3.0.51':
-    resolution: {integrity: sha512-Q25BeE7ken9DfEBPykkZTqvn42bJLrUEerPX5kvTQRJKEdhT/EbWgcjfhPfTE1KaFCI0DYL9EREKpXjgkjajQw==}
+  '@ai-sdk/cerebras@3.0.93':
+    resolution: {integrity: sha512-0UWYVn0mivgDXh0HAYqUM+p/v+Em7jiFUoppD9apSfNTG1LuBYidVhZ80j2qRecG47vhp2r8eoLcFq4mqiwHDg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/cohere@4.0.44':
-    resolution: {integrity: sha512-4KKssslXzz5CFOuOGKL0Os6Dh6lWHmE410AgJkZojM1+MIVCkHzHVT01SRbUdzgFs653/GlB+98+HIaXd8w8Lg==}
+  '@ai-sdk/cohere@4.0.84':
+    resolution: {integrity: sha512-i7jxsk4mn/fw+OYCNL3yEN91uNcOELzC3/ux2DPK3SHgcOCO8UtS96Zr/z2zCoBicR6qLJ2FNmPKHdMsS8Mmxg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/deepinfra@3.0.51':
-    resolution: {integrity: sha512-tmIJynrySkhFeDjtgA490xgm6HpeHkbcl8iEVrClczV+Yq+bbTs78tYQ5q18ediBckXUl4R+4tLTyPih4EbLrQ==}
+  '@ai-sdk/deepinfra@3.0.93':
+    resolution: {integrity: sha512-dNuu15hSEO9SvNMMqLC+nbwbAKEILt+7Pm05Y0DLb/3Apu2RxBfgCW952hfHxVbH9eEQPN6Yi4uXWmhxIrbjYA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/deepseek@3.0.47':
-    resolution: {integrity: sha512-HOqj1glI6/LuNj3EiyDePDfgqX1reL1oDBK7EmO7o37QyGgL0HXYcd8J+UiEQJJloJalsBGUJ7eAgfDSu3xVMQ==}
+  '@ai-sdk/deepseek@3.0.87':
+    resolution: {integrity: sha512-byIeauKjVE/G6FbMd5LnWk/NKr7RnD3rTL81OSrXBv4Fykijyn63JNeB8y+exxjYHPlWJedkR4FLLel5AYpFgw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/gateway@4.0.89':
-    resolution: {integrity: sha512-n0Q88UUASYQBGK3Ogs9pCe8h3ZXeTHFSuGOLBJAyH73MVGNKUv9w8EJX2f340WUF3eDWWOV305gO7YBpSCPblA==}
+  '@ai-sdk/gateway@4.0.146':
+    resolution: {integrity: sha512-rJ5NQSyjnpo6HSBEYc9Ff6k1EROUuB7KeAfHYVbVDsk68ynY0Eb8JeWflZKXlT6NhYgqyCiBDxE5blXWACXMKQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/google@4.0.74':
-    resolution: {integrity: sha512-MoWPhC+kwqiAsFF21iPDCxZPXW6lQYY1ImjohQ0q7VHgY4e8I/mfgKeeessYFI/mh0e7vSxG0/P767PSsTdngg==}
+  '@ai-sdk/google@4.0.121':
+    resolution: {integrity: sha512-K4aC8ZTe/dXegkaE2TxD1Ln2BaNFV4iTI57BykEcoS2KjBihaC3mu+UcmNZyY5yaoBJlLVGcxPhItF32TU6fLg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/groq@4.0.44':
-    resolution: {integrity: sha512-FXfgWCgIoFpmUcQPVqiiXxT6TM8vK7LTxCEZ+Gf/vpsWOhxZFHZ1c3ZYcqzy+BrPAFrRz577kJFjajAuNC2o7g==}
+  '@ai-sdk/groq@4.0.84':
+    resolution: {integrity: sha512-Ek4WxegJbIf3hV5a++WlIiwRgczhS1WM5nDQSZSJGPXyI7XfvWaX1andlbIqJxZPIYKDcA/cwcNZjKs6WC6Tvg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/harness-claude-code@1.0.125':
-    resolution: {integrity: sha512-+gcSImhlCFmmaJ+QirpvMpjRPKkZ6Q82sAzv7rwxeo6n1NQBwBy7DEk93bRYYk+YCFy50255pLVlWyGRvr1iYA==}
+  '@ai-sdk/harness-claude-code@1.0.188':
+    resolution: {integrity: sha512-mAtON9f+t16dQ1ENv1y8RwPg07EvvK3jM2jEbyRse7Mhv9jSnQCff3oKqQkW8T34SS3rj8HfHK4NIEWhDUGH9Q==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/harness-opencode@1.0.123':
-    resolution: {integrity: sha512-D1djL44o+CLZKP9WILzxVpo7XRnT1wYT9mjTqg/omNln5JKIHQRkoNoXDa9HPwjsjQPcz0tIF9aiZhJb4AwDPA==}
+  '@ai-sdk/harness-opencode@1.0.187':
+    resolution: {integrity: sha512-v9EXoYNo+7Y7+3pQVeLva5TD0UtFMeoRLSOc+OEEnJZcsQUbdA8Ob/PI2NHBVQrFiCYKObjUcv7dgYMMajRnJw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/harness@1.0.121':
-    resolution: {integrity: sha512-65R9RnbKMbCuivtmw+l4NNF5pusNLys4xfs8HG1EjvydYOKhQEZvzJDhOY06U42vjoojzDOsB0XBYzWAHr/zPA==}
+  '@ai-sdk/harness@1.0.184':
+    resolution: {integrity: sha512-WCP0FU64n54TnCSa6fwp1zR7Pkx8RxQ7LC9F01Bc6lN6FYe9Ug6HqLCvxyhQ3XO+glgDtBs5VXPLgqjCXUeb/w==}
     engines: {node: '>=22'}
     peerDependencies:
       ws: ^8.21.0
@@ -433,68 +433,72 @@ packages:
       ws:
         optional: true
 
-  '@ai-sdk/mcp@2.0.55':
-    resolution: {integrity: sha512-f0IWtAJzCRrnz/YJB14yz5yKso5yGODJfGSciQZKVKm+5wv8Ye9Dmcqxi6QZ80Q2FBJIdqrBdpDccl60BZN/DQ==}
+  '@ai-sdk/mcp@2.0.99':
+    resolution: {integrity: sha512-9yDWp5WABLMRNKYuLrLIXGtJpIkjwXAdJyYUSu5XpD0cqtuM11LGqk3gb5XGiShco3RT/79W8CkqXskegTtWKw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/mistral@4.0.46':
-    resolution: {integrity: sha512-2PXR/CK/ZggUeqOXXFGTzR10PHoijBF/vWAiXEz4LiYiR48UO4jTL65J49ITvBE6bPivTgcnITrPl2NaGkj13Q==}
+  '@ai-sdk/mistral@4.0.87':
+    resolution: {integrity: sha512-urCiujtNJnoVyhRvn9tZXkCT4Dbe6t/Kjl5S275OHHErHxrKm3uJEs4iAJG2JjNbU06rLGbpAN5B79zqROYitQ==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      livekit-client: ^2.23.0
+      zod: ^3.25.76 || ^4.1.8
+    peerDependenciesMeta:
+      livekit-client:
+        optional: true
+
+  '@ai-sdk/openai-compatible@3.0.92':
+    resolution: {integrity: sha512-2gV7HHV4qpx+8GotOZMmGqY270ExkftwFG5+DM6nChLmRaP6WP9JKj4e9WjLhih/GsPL9dSGnZHzwCsofHwiAQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/openai-compatible@3.0.51':
-    resolution: {integrity: sha512-zgVSj3dsvH8hNgorFA1Be/uk2+4W0cYTeSrOfqkc95g4SeomsuGepJQoi3Uefdfs8WyWxMjypJgUIAum0f8dCQ==}
+  '@ai-sdk/openai@4.0.118':
+    resolution: {integrity: sha512-pBsFeB+IudrX96P0ic9AO/1NPnfB6IyoS2B2pnhBJ/Ovt4bsvAmBOPeUxwEfYbQyfetJdVFep9sfYX42uVX3SQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/openai@4.0.69':
-    resolution: {integrity: sha512-HAKua/QVNjwsBpJE3SUGLEPCSRThOLiiOy92gsUOkX4ZnEJHubkR6REHvi4RGGIn97lYBma+mq3BjBqgyNuhwQ==}
+  '@ai-sdk/perplexity@5.0.35':
+    resolution: {integrity: sha512-LGZlkTLUV891uqtpY+63Kz5EB2+O+rRtjGguBiacQbhMVTLM/Rx/bXhNEuIdsAbddLSdd5QkRbLkWXDW9MyegA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/perplexity@4.0.46':
-    resolution: {integrity: sha512-5iX6HhHO0f6+KBXPGU4Fcc/69VeVxW0uxvz5d+8gxhvQkTeHIbTNfwKTivcxWUoTcXGz8cm5f1bDJEQxvNLYyg==}
+  '@ai-sdk/provider-utils@5.0.81':
+    resolution: {integrity: sha512-pfvvdQ3d1WxdBuug/mnGEP6E48cPokwD8dMBnsFeeAUp0/rb/H2aj0f3mwOiY62gu/Cu5GO44e+SE5nDHyBWMA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider-utils@5.0.45':
-    resolution: {integrity: sha512-gLuaCups8OCIRz3eO6WWz5op7VLYNNtFzyH0sWUr0FE9v7cTxR0qxDpQdrKnGcql+9WWttobjnZsJVsuEbsPQQ==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/provider@4.0.17':
-    resolution: {integrity: sha512-VYMBxIQdcHqbIf1j+YZlI9Ati6LZ4wJe0GGd4z4a5H/KxTggjeOiyaVYTnfF7LHZK5jMQ+rofmzz4QPqf++NUw==}
+  '@ai-sdk/provider@4.0.38':
+    resolution: {integrity: sha512-GElz70UUCuDFFyD6m6aQJFgRY0HEABQzB5otzgkrisYaF5mnss7o0upAmbBTSD6KWiM9h7lZm1ls2c7xzHR8CA==}
     engines: {node: '>=22'}
 
-  '@ai-sdk/react@4.0.114':
-    resolution: {integrity: sha512-BdCr6tnr/iExtRqkKJOhQk6Fi5NG5z9VvHgrnrlQLRuC+bee8MjTIWoZMDo1VwqkwNCA4uQiRfDzDY3hnOqXoQ==}
+  '@ai-sdk/react@4.0.177':
+    resolution: {integrity: sha512-Y59P/Jbd+KFeBZ9I02ea9DC8agDuNejwCrOk2ZdLrihYp3ORztiLw07UK0h4qAhDqdE3Vsy1HkgibgYnLwXiug==}
     engines: {node: '>=22'}
     peerDependencies:
       react: ^18 || ~19.0.1 || ~19.1.2 || ^19.2.1
 
-  '@ai-sdk/sandbox-just-bash@1.0.121':
-    resolution: {integrity: sha512-Wi88oQgNpaNA9FMucbn4/bR2JUcqCBf8/HtG6pzaigqjGNQ8oGP78reRSsfGQEeQvIcTgMqwXZ8FBcet243z4Q==}
+  '@ai-sdk/sandbox-just-bash@1.0.184':
+    resolution: {integrity: sha512-hvqyXxH6ELpYKwj5RYIYUYka96hV5v3pzkHzF7mi4yWBpW25LQgY2CM4/PU+9+mgLz3rB6Wfuj4a7I0n3r82qg==}
     engines: {node: '>=22'}
 
-  '@ai-sdk/togetherai@3.0.52':
-    resolution: {integrity: sha512-02BbL1ZZnjPI9U1P4oGNHYzyCxLdt7yhFSGqv24sU7ktYzgVHByjmwsfSDn0isjQvFPmVjDMXRonDg2Yh7fiCw==}
+  '@ai-sdk/togetherai@3.0.94':
+    resolution: {integrity: sha512-SUUsvAhzwa9aNTohq54UErss+23Giw+78iFYQ/W/7OQ+pT1TL+nAncaualppw8rVN67xsNtNfMsnqlN9Isej4w==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/tui@1.0.112':
-    resolution: {integrity: sha512-lHN/VA25rUB6WL/H/jEqw0m31WC9eyKnmYZ5V9YDoNGQj2wrZ8In9r0s2zyot65P7//NFNY0R9XH0oBQXJThlw==}
+  '@ai-sdk/tui@1.0.174':
+    resolution: {integrity: sha512-epy3gSNM4rbGAkMpgC6BB5l03BxYAX6t30AD/jFlWsorGd1SRflaoV5mWRfy7C04d5wn8ZrIGf6Ss8h9wNAUAA==}
     engines: {node: '>=22'}
 
-  '@ai-sdk/xai@5.0.2':
-    resolution: {integrity: sha512-KVQscOx90KrIQauNua0Dh9jKNEPktqR7SSb2NKKkr1FkTUcKkVGKNDh2dOXtaD+AR5V9+ULe4UhplLvzwY+EKQ==}
+  '@ai-sdk/xai@5.0.46':
+    resolution: {integrity: sha512-5VKUxcEt1aByfktW5W/pg98xpKwgizyZgR0auorWbkiAO2sfUo17TVuvCnEbX1ln9bjEnxYsbu8wJoM+WdWwcA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -2270,8 +2274,8 @@ packages:
     resolution: {integrity: sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==}
     engines: {node: '>= 20'}
 
-  ai@7.0.111:
-    resolution: {integrity: sha512-jd35WisL5FT7lFB6wIsZ38G0EaL4p1o+bUuRfkZGTXqO21U3SWyEZ+muV7N191QQfNeExgoyaeFoa8Jx6Uo+0A==}
+  ai@7.0.173:
+    resolution: {integrity: sha512-dLea37zT1h7cjkUsBprU4Rq35HJqhtHHaq1jTAXjHQoyfpeswpgCrhjZJWdWc10gjEAxmz114py7iLGQ3xIMxw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -4090,189 +4094,190 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/amazon-bedrock@5.0.86(zod@4.6.7)':
+  '@ai-sdk/amazon-bedrock@5.0.142(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/anthropic': 4.0.56(zod@4.6.7)
-      '@ai-sdk/openai': 4.0.69(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/anthropic': 4.0.105(zod@4.6.7)
+      '@ai-sdk/openai': 4.0.118(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       '@smithy/eventstream-codec': 4.5.2
       '@smithy/util-utf8': 4.5.2
       aws4fetch: 1.0.20
       zod: 4.6.7
 
-  '@ai-sdk/anthropic@4.0.56(zod@4.6.7)':
+  '@ai-sdk/anthropic@4.0.105(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/azure@4.0.73(zod@4.6.7)':
+  '@ai-sdk/azure@4.0.126(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/deepseek': 3.0.47(zod@4.6.7)
-      '@ai-sdk/openai': 4.0.69(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/deepseek': 3.0.87(zod@4.6.7)
+      '@ai-sdk/openai': 4.0.118(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/cerebras@3.0.51(zod@4.6.7)':
+  '@ai-sdk/cerebras@3.0.93(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/openai-compatible': 3.0.51(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/openai-compatible': 3.0.92(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/cohere@4.0.44(zod@4.6.7)':
+  '@ai-sdk/cohere@4.0.84(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/deepinfra@3.0.51(zod@4.6.7)':
+  '@ai-sdk/deepinfra@3.0.93(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/openai-compatible': 3.0.51(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/openai-compatible': 3.0.92(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/deepseek@3.0.47(zod@4.6.7)':
+  '@ai-sdk/deepseek@3.0.87(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/gateway@4.0.89(zod@4.6.7)':
+  '@ai-sdk/gateway@4.0.146(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/google@4.0.74(zod@4.6.7)':
+  '@ai-sdk/google@4.0.121(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/groq@4.0.44(zod@4.6.7)':
+  '@ai-sdk/groq@4.0.84(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/harness-claude-code@1.0.125(patch_hash=42c9dc2045ca88b06c710a961a77d4afeaf36c9b72b8f5cdeb0bba757b88e62a)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
+  '@ai-sdk/harness-claude-code@1.0.188(patch_hash=e9dab080bbdafe6db4b2831a284031a00534924186011abe94eb1efe02915691)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/harness': 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/harness': 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@ai-sdk/harness-opencode@1.0.123(patch_hash=ca9fd92b3db9ec8831eea7bec3da04089a73915a5b4246d7b9c03bdb25bc83d8)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
+  '@ai-sdk/harness-opencode@1.0.187(patch_hash=4c4e253fbec68c0c9aea54f1930f4178acdaa4411581b7bd6c8f40f7f4001c2c)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/harness': 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/harness': 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@ai-sdk/harness@1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)':
+  '@ai-sdk/harness@1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
-      ai: 7.0.111(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
+      ai: 7.0.173(zod@4.6.7)
       zod: 4.6.7
     optionalDependencies:
       ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
-  '@ai-sdk/mcp@2.0.55(zod@4.6.7)':
+  '@ai-sdk/mcp@2.0.99(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       cross-spawn: 7.0.6
       pkce-challenge: 5.0.1
       zod: 4.6.7
 
-  '@ai-sdk/mistral@4.0.46(zod@4.6.7)':
+  '@ai-sdk/mistral@4.0.87(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/openai-compatible@3.0.51(zod@4.6.7)':
+  '@ai-sdk/openai-compatible@3.0.92(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/openai@4.0.69(zod@4.6.7)':
+  '@ai-sdk/openai@4.0.118(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/perplexity@4.0.46(zod@4.6.7)':
+  '@ai-sdk/perplexity@5.0.35(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@5.0.45(zod@4.6.7)':
+  '@ai-sdk/provider-utils@5.0.81(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
+      '@ai-sdk/provider': 4.0.38
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
-      undici: 7.29.1
       zod: 4.6.7
 
-  '@ai-sdk/provider@4.0.17':
+  '@ai-sdk/provider@4.0.38':
     dependencies:
       json-schema: 0.4.0
 
-  '@ai-sdk/react@4.0.114(react@19.3.1)(zod@4.6.7)':
+  '@ai-sdk/react@4.0.177(react@19.3.1)(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/mcp': 2.0.55(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
-      ai: 7.0.111(zod@4.6.7)
+      '@ai-sdk/mcp': 2.0.99(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
+      ai: 7.0.173(zod@4.6.7)
       react: 19.3.1
       swr: 2.5.1(react@19.3.1)
       throttleit: 2.1.0
     transitivePeerDependencies:
       - zod
 
-  '@ai-sdk/sandbox-just-bash@1.0.121(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)':
+  '@ai-sdk/sandbox-just-bash@1.0.184(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/harness': 1.0.121(patch_hash=96d130032ac245fd8567b508db626740bb194f8c9f12a8979e74e4ba4d332619)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/harness': 1.0.184(patch_hash=45eae7084b012540c2b8bc1374cc900286d0698de21e7f2f39c1babb1038da3a)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       just-bash: 2.14.5
     transitivePeerDependencies:
       - supports-color
       - ws
       - zod
 
-  '@ai-sdk/togetherai@3.0.52(zod@4.6.7)':
+  '@ai-sdk/togetherai@3.0.94(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/openai-compatible': 3.0.51(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/openai-compatible': 3.0.92(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/tui@1.0.112(zod@4.6.7)':
+  '@ai-sdk/tui@1.0.174(zod@4.6.7)':
     dependencies:
-      ai: 7.0.111(zod@4.6.7)
+      ai: 7.0.173(zod@4.6.7)
     transitivePeerDependencies:
       - zod
 
-  '@ai-sdk/xai@5.0.2(zod@4.6.7)':
+  '@ai-sdk/xai@5.0.46(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
   '@antfu/install-pkg@2.1.0':
@@ -5699,7 +5704,7 @@ snapshots:
 
   '@smithy/eventstream-codec@4.5.2':
     dependencies:
-      '@smithy/core': 3.34.1
+      '@smithy/core': 3.40.0
       tslib: 2.8.1
 
   '@smithy/fetch-http-handler@5.8.1':
@@ -5736,7 +5741,7 @@ snapshots:
 
   '@smithy/util-utf8@4.5.2':
     dependencies:
-      '@smithy/core': 3.34.1
+      '@smithy/core': 3.40.0
       tslib: 2.8.1
 
   '@stablelib/base64@1.0.1': {}
@@ -6125,11 +6130,11 @@ snapshots:
 
   agent-base@9.0.0: {}
 
-  ai@7.0.111(zod@4.6.7):
+  ai@7.0.173(zod@4.6.7):
     dependencies:
-      '@ai-sdk/gateway': 4.0.89(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.17
-      '@ai-sdk/provider-utils': 5.0.45(zod@4.6.7)
+      '@ai-sdk/gateway': 4.0.146(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
       zod: 4.6.7
 
   anynum@1.0.1: {}
@@ -8206,7 +8211,8 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  undici@7.29.1: {}
+  undici@7.29.1:
+    optional: true
 
   unified@11.0.5:
     dependencies:

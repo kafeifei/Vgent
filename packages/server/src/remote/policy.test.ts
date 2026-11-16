@@ -424,4 +424,11 @@ describe("createHostStores", () => {
     // The rest of the default data dir is just another folder to that instance.
     await expect(moved.assertReadable(root, ".vgent/worktrees/t1/a.ts")).resolves.toBeUndefined();
   });
+
+  it("refuses the harness's own state directory: the runtimes and every session's bridge files", async () => {
+    const { root, stores } = await home();
+    await expect(stores.assertReadable(root, ".ai-sdk-harness/.agent-runs/t1/bridge/start-config.json")).rejects.toMatchObject(refused);
+    await expect(stores.assertReadable(root, ".ai-sdk-harness/.harness-bootstrap/claude-code/bridge.mjs")).rejects.toMatchObject(refused);
+    await expect(stores.assertRegistrable(join(root, ".ai-sdk-harness"))).rejects.toMatchObject(refused);
+  });
 });

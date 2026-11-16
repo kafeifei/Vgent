@@ -790,6 +790,18 @@ describe("rawErrorText", () => {
     expect(rawErrorText(new Error("fetch failed: ECONNRESET", { cause: new Error("ECONNRESET") }))).toBe("fetch failed: ECONNRESET");
     expect(rawErrorText("plain")).toBe("plain");
   });
+
+  it("reads the message out of an error that is an object, not an Error", () => {
+    // What OpenCode ends a turn with when the provider's host does not resolve.
+    expect(rawErrorText({ name: "UnknownError", data: { message: "getaddrinfo ENOTFOUND llm.example.org" } })).toBe("getaddrinfo ENOTFOUND llm.example.org");
+    // The provider's JSON body, passed along as the message.
+    expect(rawErrorText({ name: "UnknownError", data: { message: '{"message":"stream timed out","type":"server_error"}' } })).toBe("stream timed out");
+    expect(rawErrorText(new Error('{"name":"UnknownError","data":{"message":"stream timed out"}}'))).toBe("stream timed out");
+    expect(rawErrorText({ error: { message: "quota exceeded" } })).toBe("quota exceeded");
+    // Nothing that reads as a message: the object itself, never "[object Object]".
+    expect(rawErrorText({ code: 502 })).toBe('{"code":502}');
+    expect(rawErrorText(new Error("{not json"))).toBe("{not json");
+  });
 });
 
 describe("run lifecycle", () => {

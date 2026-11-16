@@ -7,13 +7,54 @@
 const RAW_ERROR_TEXT_MAX_LEN = 2000;
 
 /**
+ * The words in an error that is not an `Error`. OpenCode ends a turn with
+ * `{ name, data: { message } }`, and that message can itself be the provider's
+ * JSON body (`{"message": …, "type": …}`); `String()` of either is
+ * "[object Object]" or a line of braces.
+ */
+function messageIn(value: unknown, depth = 0): string | undefined {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "") return undefined;
+    if (depth < 4 && text.startsWith("{")) {
+      try {
+        return messageIn(JSON.parse(text), depth + 1) ?? text;
+      } catch {
+        return text;
+      }
+    }
+    return text;
+  }
+  if (value == null || typeof value !== "object" || depth >= 4) return undefined;
+  const record = value as Record<string, unknown>;
+  for (const key of ["message", "data", "error"]) {
+    const found = messageIn(record[key], depth + 1);
+    if (found != null) return found;
+  }
+  return undefined;
+}
+
+function readableText(value: unknown): string {
+  const message = messageIn(value);
+  if (message != null) return message;
+  if (value != null && typeof value === "object") {
+    try {
+      return JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+/**
  * The unmasked error text for a thread record. `getHarnessErrorMessage`
  * (used as `toUIMessageStream`'s `onError`) produces a client-safe string —
  * right for the SSE stream, but the thread record is local single-user data,
  * so it keeps the real message for debugging and later display.
  */
 export function rawErrorText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = readableText(error instanceof Error ? error.message : error);
   // The SDK wraps a dropped connection as "Failed to process successful
   // response", which says nothing; what happened is at the bottom of the
   // `cause` chain ("other side closed", "terminated").

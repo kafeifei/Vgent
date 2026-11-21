@@ -45,7 +45,11 @@ function toModel(entry: unknown): ProviderModel | undefined {
   // OpenRouter: `context_length`; LiteLLM and a few others: `context_window` / `max_input_tokens`; Gemini: `inputTokenLimit`.
   const contextWindow =
     positive(record.context_length) ?? positive(record.context_window) ?? positive(record.max_input_tokens) ?? positive(record.inputTokenLimit);
-  return { id, ...(label != null ? { label } : {}), ...(contextWindow != null ? { contextWindow } : {}) };
+  // Images: mlx-serve and Codex-style lists say `input_modalities`, OpenRouter `architecture.input_modalities`,
+  // some local servers a `capabilities` list with "vision". A listing that says nothing leaves it unset.
+  const said = [record.input_modalities, (record.architecture as { input_modalities?: unknown } | null | undefined)?.input_modalities, record.capabilities];
+  const imageInput = said.some((list) => Array.isArray(list) && list.some((value) => value === "image" || value === "vision"));
+  return { id, ...(label != null ? { label } : {}), ...(contextWindow != null ? { contextWindow } : {}), ...(imageInput ? { imageInput: true } : {}) };
 }
 
 /** OpenAI and Anthropic answer `{ data: [...] }`, Gemini `{ models: [...] }`; a bare array turns up on Together and self-hosted servers. */

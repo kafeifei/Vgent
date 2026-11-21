@@ -220,20 +220,24 @@ function providerRoute(
   // The Anthropic client appends `/v1/messages` itself.
   const baseUrl = api === "anthropic-messages" ? trimmed.replace(/\/v\d+$/, "") : trimmed;
   const known = knownModel(api, agent.baseURL, modelId);
-  const context = window ?? facts?.contextWindow ?? agent.models.find((entry) => entry.id === modelId)?.contextWindow;
+  const stored = agent.models.find((entry) => entry.id === modelId);
+  const context = window ?? facts?.contextWindow ?? stored?.contextWindow;
+  // What the settings page declares wins over a guess: an endpoint nobody knows is text only unless it says images.
+  const images = stored?.imageInput === true;
   const unknownAnthropic = known == null && api === "anthropic-messages";
   const model = withExtendedLevels<Api>(
     {
       ...(known ?? {
         id: modelId,
         name: facts?.label ?? modelId,
-        input: ["text"],
+        input: images ? ["text", "image"] : ["text"],
         cost: NO_COST,
         // Chat Completions and Responses leave the cap to the endpoint when none is sent; Messages cannot.
         maxTokens: unknownAnthropic ? ANTHROPIC_COMPATIBLE_MAX_TOKENS : 0,
         // An endpoint nobody knows: the request fields every compatible server takes.
         ...(api === "openai-completions" ? { compat: { supportsStore: false, supportsDeveloperRole: false } } : {}),
       }),
+      ...(known != null && images && !known.input.includes("image") ? { input: [...known.input, "image"] } : {}),
       api,
       provider: provider.id,
       baseUrl,

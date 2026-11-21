@@ -66,6 +66,8 @@ export function openCodeProviderConfig(
     models[id] = {
       name: stored?.label ?? id,
       ...(known?.reasoning === true ? { reasoning: true } : {}),
+      // Declared on the settings page: OpenCode sends no picture to a model it thinks takes text only.
+      ...(stored?.imageInput === true ? { attachment: true, modalities: { input: ["text", "image"], output: ["text"] } } : {}),
       // Both or neither: OpenCode's own `0` means unknown.
       ...(context != null || output != null ? { limit: { context: context ?? 0, output: output ?? 0 } } : {}),
     };

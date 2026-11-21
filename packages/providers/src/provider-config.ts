@@ -85,6 +85,12 @@ export interface ProviderModel {
    * or runtime can differ. Empty means no effort control; absent uses the catalog.
    */
   reasoningLevels?: string[];
+  /**
+   * The model takes images. A stored declaration is how a model nobody's catalog
+   * knows (a local server, a private gateway) gets pictures at all: without it
+   * such a model is sent text only. True adds images to a known model too.
+   */
+  imageInput?: boolean;
   /** The vendor's list price, when the catalog has one. Catalog rows only. */
   cost?: ModelCost;
 }
@@ -194,7 +200,7 @@ function readModels(value: unknown, where: string): ProviderModel[] {
   const models: ProviderModel[] = [];
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== "object" || entry === null) throw new Error(`${where}.models[${index}] 必须是对象`);
-    const { id, label, contextWindow, reasoningLevels } = entry as Record<string, unknown>;
+    const { id, label, contextWindow, reasoningLevels, imageInput } = entry as Record<string, unknown>;
     if (typeof id !== "string" || id.trim() === "") throw new Error(`${where}.models[${index}].id 必须是非空字符串`);
     if (seen.has(id)) continue;
     seen.add(id);
@@ -206,6 +212,7 @@ function readModels(value: unknown, where: string): ProviderModel[] {
       ...(typeof label === "string" && label.trim() !== "" ? { label: label.trim() } : {}),
       ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
       ...(Array.isArray(reasoningLevels) ? { reasoningLevels: [...new Set(reasoningLevels.map((level: string) => level.trim()))] } : {}),
+      ...(imageInput === true ? { imageInput: true } : {}),
     });
   }
   return models;

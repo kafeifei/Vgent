@@ -27,6 +27,14 @@ describe("parseProviderInput", () => {
     expect(parsed.agents["claude-code"]?.protocol).toBe("anthropic");
   });
 
+  it("keeps a model's image declaration, and only a true one", () => {
+    const parsed = parseProviderInput({
+      ...valid,
+      agents: { vgent: { baseURL: "https://x.test", models: [{ id: "a", imageInput: true }, { id: "b", imageInput: false }, { id: "c", imageInput: "yes" }] } },
+    });
+    expect(parsed.agents.vgent?.models).toEqual([{ id: "a", imageInput: true }, { id: "b" }, { id: "c" }]);
+  });
+
   it("rejects what could not work", () => {
     expect(() => parseProviderInput({ ...valid, name: " " })).toThrow(/name/);
     expect(() => parseProviderInput({ ...valid, agents: {} })).toThrow(/至少/);
@@ -98,6 +106,27 @@ describe("discoverProviderModels", () => {
     expect(seen.url).toBe("https://openrouter.ai/api/v1/models");
     expect(seen.headers?.get("authorization")).toBe("Bearer sk-or");
     expect(models).toEqual([{ id: "z-ai/glm-5.2", label: "GLM 5.2", contextWindow: 200000 }, { id: "plain" }]);
+  });
+
+  it("notes which listed models take images, however the endpoint says it", async () => {
+    const models = await discoverProviderModels({
+      baseURL: "http://studio.test/v1",
+      protocol: "openai-compatible",
+      fetch: answering(200, {
+        data: [
+          { id: "local-vision", input_modalities: ["text", "image"] },
+          { id: "router-vision", architecture: { input_modalities: ["text", "image"] } },
+          { id: "tagged-vision", capabilities: ["chat", "vision"] },
+          { id: "text-only", input_modalities: ["text"], capabilities: ["chat"] },
+        ],
+      }),
+    });
+    expect(models).toEqual([
+      { id: "local-vision", imageInput: true },
+      { id: "router-vision", imageInput: true },
+      { id: "tagged-vision", imageInput: true },
+      { id: "text-only" },
+    ]);
   });
 
   it("lists Gemini its own way: the key in x-goog-api-key, ids without the models/ prefix, chat models only", async () => {

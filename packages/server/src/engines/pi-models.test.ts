@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ProviderConfig, ProviderProtocol } from "@vgent/providers";
+import type { ProviderConfig, ProviderModel, ProviderProtocol } from "@vgent/providers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPiModelRoute, piThinkingLevel, planPiModel } from "./pi-models.js";
 
@@ -103,6 +103,18 @@ describe("Pi Durable 的模型", () => {
     expect(request?.body).not.toHaveProperty("store");
     // The window the provider's row states is what Pi compacts against.
     expect(route.models.getModel("acme", "big-1")?.contextWindow).toBe(64_000);
+  });
+
+  it("gives pictures to a provider model only when its entry says it takes them", () => {
+    const inputOf = (models: ProviderModel[]) => {
+      const route = buildPiModelRoute(
+        planPiModel("acme:big-1", [provider("openai-compatible", "http://studio.test/v1", { agents: { vgent: { protocol: "openai-compatible", baseURL: "http://studio.test/v1", models } } })]),
+        { reasoningEffort: undefined, contextWindow: undefined, facts: undefined },
+      );
+      return route.models.getModel(route.ref.provider, route.ref.modelId)!.input;
+    };
+    expect(inputOf([{ id: "big-1" }])).toEqual(["text"]);
+    expect(inputOf([{ id: "big-1", imageInput: true }])).toEqual(["text", "image"]);
   });
 
   it("runs a newly selected local model when the task kept max from its previous model", async () => {

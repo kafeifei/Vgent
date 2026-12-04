@@ -1,5 +1,9 @@
 # Vgent
 
+> **本项目已于 2026-12-04 停止维护。** 后续不再提供功能更新、缺陷修复或安全更新。
+>
+> 同类项目继续在 [Koma](https://github.com/kafeifei/Koma) 维护。本仓库保留供历史查阅。
+
 Vgent 是一个用于学习、研究和探索 Coding Agent 技术及人与 Agent 协作方式的项目。
 
 项目以本地 Agent 工作台为载体，接入 Claude Code、Codex、OpenCode 和基于 AI SDK `ToolLoopAgent` 的自研引擎，在实际开发中比较不同引擎的能力与边界，并尝试项目与任务组织、Git worktree 隔离、执行中干预、改动验收与交付等设计。
